@@ -41,12 +41,17 @@ extern "C" {
         REBOOT        restart the TULIP4041 system\r\n\
         BOOTSEL       restarts the TULIP4041 into BOOTSEL mode for firmware update\r\n\
         poweron       drive ISA for 20 usecs to switch HP41 on\r\n\
+        dormant       view or set the delay in seconds to enter processor dormant mode in HP41 DEEP SLEEP mode\r\n\
+                      when no USB power is present, 0 means never\r\n\
         calcreset     drive PWO to reset HP41\r\n\
         configinit    re-initialize the FRAM persistent settings configuration\r\n\
         configlist    list all configuration settings\r\n\
         gpio          show the GPIO status\r\n\
         owner         show/program the owner of the device\r\n\
-        debug         toggle debug level\r\n" 
+        debug         toggle debug level\r\n\
+        sleep [N]     view or set the delay in seconds to enter TULIP low power sleep mode in HP41 DEEP SLEEP mode\r\n\
+                      only when no USB power is present, 0 means never goes in sleep mode\r\n\
+        led [N]       show/program the maximumLED brightness, N=0..100\r\n" 
 
 #elif TULIP_HARDWARE == T_MODULE
         #define SYSTEM_HELP_TXT "TULIP4041 system status and control\r\n\
@@ -59,7 +64,9 @@ extern "C" {
         REBOOT        restart the TULIP4041 system\r\n\
         BOOTSEL       restarts the TULIP4041 into BOOTSEL mode for firmware update\r\n\
         poweron       drive ISA for 20 usecs to switch HP41 on\r\n\
-        calcreset     drive PWO to reset HP41\r\n\
+        dormant       view or set the delay in seconds to enter processor dormant mode in HP41 DEEP SLEEP mode\r\n\
+                      when no USB power is present, 0 means never\r\n\
+        calcreset     drive PWO t       o reset HP41\r\n\
         configinit    re-initialize the FRAM persistent settings configuration\r\n\
         configlist    list all configuration settings\r\n\
         gpio          show the GPIO status\r\n\
@@ -67,7 +74,10 @@ extern "C" {
         debug         toggle debug level\r\n\
         serial        show/program the TULIP serial number\r\n\
                       the serial number is programmed in OTP and can be programmed only once\r\n\
-                      TULIP module gets its serial number during assembly testing\r\n"
+                      TULIP module gets its serial number during assembly testing\r\n\
+        sleep [N]     view or set the delay in seconds to enter TULIP low power sleep mode\r\n\
+                      only when no USB power is present, 0 means never goes in sleep mode\r\n\
+        led [N]       show/program the maximum LED brightness, N=0..100\r\n"
       
 #endif
 
@@ -85,6 +95,8 @@ extern "C" {
         #define help_owner      12
         #define help_debug      13  
         #define help_serial     14
+        #define help_sleep      15
+        #define help_led        16
 
 
 #define SDCARD_HELP_TXT "uSD card functions\r\n\
@@ -515,6 +527,10 @@ extern "C" {
                             w -123.56E12 for numbers\r\n\
                             w PI SIN x^2 for HP41 functions\r\n"
 
+#define BLINK_HELP_TXT "fun function to test the onboard LED\r\n\
+        blink [b]         blink the LED b times, b=2..9, no argument blinks 5 times\r\n\
+                          0 turns the LED off, 1 turns the LED on\r\n"
+
 
 // list all functions in userinterface.cpp called from cli-bindings here:
 
@@ -530,10 +546,13 @@ extern "C" {
   extern void uif_poweron();            // drive ISA to powerup the HP41
   extern void uif_configinit();         // reinitialize peristent settings
   extern void uif_configlist();         // list all settings
-  extern void uif_serial(const char *str);    // show/program the TULIP serial number
-  extern void uif_gpio_status();        // show the GPIO status
-  extern void uif_owner(const char *str);        // show/program the owner of the device
-  extern void uif_debug();              // toggle debug level
+  extern void uif_serial(const char *str); // show/program the TULIP serial number
+  extern void uif_gpio_status();           // show the GPIO status
+  extern void uif_owner(const char *str);  // show/program the owner of the device
+  extern void uif_debug();                 // toggle debug level
+  extern void uif_sleep(const char *str);  // view/set the dormant delay
+  extern void uif_led(const char *str);   // show/program the maximum LED brightness
+  
 
 // all dir functions
   extern void uif_dir(const char *dir);                // dir root

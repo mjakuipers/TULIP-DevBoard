@@ -95,9 +95,24 @@ static sd_card_t sd_cards[] = {  // One for each SD card
     },
 };
 
+// NOTE: sd_timeouts_t is a struct with many fields (see sd_timeouts.h). This
+// definition overrides the library's weak default (sd_timeouts.c), so ALL
+// fields must be given sensible values here, not just the ones we care about,
+// otherwise the unlisted fields silently become 0.
+// In particular .sd_command also bounds the ACMD41 polling loop used while
+// initializing the card (see sd_init_medium() in sd_card_spi.c): some SDHC/SDXC
+// cards take noticeably longer than 1 second to leave the idle state after
+// power-up, so a too-short value here causes those cards to fail to
+// initialize with "Timeout waiting for card". 5000 ms gives generous margin
+// while still failing fast for genuinely absent/broken cards.
 sd_timeouts_t sd_timeouts = {
-    .sd_command = 1000,                  // 1000 ms
-    .sd_command_retries = 3,            // 3 retries
+    .sd_command = 5000,                  // 5000 ms, see note above
+    .sd_command_retries = 3,             // 3 retries
+    .sd_lock = 8000,                     // 8000 ms
+    .sd_spi_read = 1000,                 // 1000 ms
+    .sd_spi_write = 1000,                // 1000 ms
+    .sd_spi_write_read = 1000,           // 1000 ms
+    .spi_lock = 4000,                    // 4000 ms
 };
 
 /* ********************************************************************** */

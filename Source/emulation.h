@@ -48,15 +48,16 @@ extern "C" {
 #include "globalsettings.h"
 #include "module.h"
 #include "embed_roms.h"  
-#include "powermodes.h"
 
 // Definitions for HP41 peripheral mode
 
 extern class GSettings globsetting;
 
 
-extern int16_t SLCT_PRPH ;                 // contains active selected peripheral
-                                            // 0 - none active
+extern int16_t SLCT_PRPH ;                  // contains active selected peripheral
+                                            // -1 - none active
+                                            // 0 .. 7 - used by HP-IL
+                                            // 8 - TINY41 instruction
                                             // 9 - SELP9 mode for the HP82143A
 
 extern bool SELP9_status_BUSY;              // 
@@ -75,8 +76,15 @@ extern const int WandBufSize;               // size of WandBuffer
 extern queue_t HPIL_SendBuffer;             // buffer for HP-IL send and receive
 extern queue_t HPIL_RecvBuffer;             // buffer for HP-IL send and receive
 
+extern bool Go_PowerDown;                   // indicate to the main loop to initate power down sequence
+extern bool Out_PowerDown;                  // indicate that the system just came out of power down
+extern bool First_run;                      // indicate that this is the first run after power up
+
+extern int core1_doorbell;                  // doorbell used to wake up core1
 
 extern int xmem_mods;                       // number of Extended Memory modules active (0, 1 or 2)
+
+extern uint8_t max_led_brightness;   // maximum LED brightness
 
 uint32_t cycles();
 
@@ -90,6 +98,7 @@ void  __not_in_flash_func(core1_pio)();
 void pwo_callback(uint gpio, uint32_t events);
 void shutdown_41();
 void uif_pio_report();
+void sync_reset();
 
 #define PowerMode_Undefined   0
 #define PowerMode_Running     1

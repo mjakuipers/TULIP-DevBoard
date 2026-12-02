@@ -9,11 +9,29 @@
 
 # Integration Guide: HP82143A UTF-8 Character Map
 
+## Integration Status: COMPLETED
+
+The UTF-8 (and ASCII) character maps described in this guide have been integrated into the TULIP4041 firmware. The final implementation differs in a few details from the original plan below — see [Actual Implementation](#actual-implementation) for what is really in the code today. The rest of this guide is kept as background/reference material and for anyone maintaining the character tables.
+
+The serial printer emulation mode is selected at runtime with the `printer serial` CLI command, which cycles between HP82143A (native codes), ASCII, and UTF-8 serial mapping. See the [USER_MANUAL.md](./USER_MANUAL.md) section 6.6 for the command reference.
+
 ## Overview
 
 The UTF-8 character map replaces the old CP-437 single-byte character encoding with proper UTF-8 encoding. This allows modern terminal emulators like Tabby, Windows Terminal, and iTerm2 to correctly display mathematical symbols, Greek letters, and special characters.
 
-## Files Created
+## Actual Implementation
+
+The final integration, as shipped in [peripherals.h](./peripherals.h) and [peripherals.cpp](./peripherals.cpp), took a simpler path than the original "Files Created" / "Integration Steps" plan below:
+
+- The `HP82143AChar` struct (`data[4]` + `length`) is defined directly in `peripherals.h`, not pulled in from `hp82143a_utf8_charmap.h`. It is declared there (before `tracer.h` is included) specifically to avoid a circular include: `peripherals.h -> tracer.h -> userinterface.h -> peripherals.h`.
+- Both a `HP82143A_CHAR_MAP_UTF8[128]` table and a `HP82143A_CHAR_MAP_ASCII[128]` table are defined inline in `peripherals.cpp`, so both the ASCII and UTF-8 serial modes share the same approach.
+- The standalone `hp82143a_utf8_charmap.h` and `hp82143a_utf8_printer.h` header files (and their buffer-helper functions such as `hp82143a_buffer_init`/`hp82143a_buffer_add_char`/`hp82143a_buffer_flush`) are **not** `#include`d or used anywhere in the firmware. The character lookup and line assembly is done directly in `Print_task()` in `peripherals.cpp` instead of through those helpers.
+- The `PrintLine` buffer in `peripherals.cpp` is still **200 bytes**, not the 512 bytes suggested below — this remains sufficient in practice for the supported line widths.
+- The old single-byte `HP82143_CharMap` CP-437 string is no longer present; it has been fully replaced by the two table-driven maps above.
+
+If you are extending or re-generating the character tables, treat `hp82143a_utf8_charmap.h`/`hp82143a_utf8_printer.h`/`hp82143a_utf8_util.py` as the design reference/generator inputs, but make the actual edits in `peripherals.h`/`peripherals.cpp` to match how the firmware is actually wired up.
+
+## Files Created (Original Design Reference)
 
 1. **hp82143a_utf8_charmap.h** - Main character map lookup table
 2. **hp82143a_utf8_printer.h** - Buffer management and helper functions
@@ -21,16 +39,18 @@ The UTF-8 character map replaces the old CP-437 single-byte character encoding w
 4. **HP82143A_UTF8_CHARMAP.md** - Complete documentation
 5. **HP82143A_UTF8_QUICK_REFERENCE.txt** - Quick reference guide
 
-## Current Implementation
+## Original Pre-Integration State (Historical)
 
-The existing code in `peripherals.cpp` uses:
+Before this integration, `peripherals.cpp` used:
 ```c
 const char* HP82143_CharMap = "\xCF\xAC\x9E\x9E...";  // CP-437 encoding
 ```
 
-This maps HP82143A codes to single-byte CP-437 characters, which many modern terminals don't support well.
+This mapped HP82143A codes to single-byte CP-437 characters, which many modern terminals don't support well. This string has since been removed; it is kept here only for historical context.
 
-## Integration Steps
+## Integration Steps (Original Plan)
+
+These were the originally planned integration steps. As noted in [Actual Implementation](#actual-implementation) above, the firmware ended up with the character tables and lookup code inlined directly in `peripherals.h`/`peripherals.cpp` rather than via the separate `hp82143a_utf8_charmap.h`/`hp82143a_utf8_printer.h` headers shown below.
 
 ### Step 1: Include the New Headers
 
@@ -42,7 +62,7 @@ Add to the top of `peripherals.cpp`:
 
 ### Step 2: Replace the Character Lookup
 
-**OLD CODE** (around line 545 in peripherals.cpp):
+**OLD CODE** (historical, no longer present):
 ```c
 if (PrintChar < 128) {
     PrintLine[PrintLineLen] = HP82143_CharMap[(int)PrintChar];
@@ -67,7 +87,7 @@ if (PrintChar < 128) {
 
 ### Step 3: Handle Space Expansion Codes
 
-**OLD CODE** (around line 557):
+**OLD CODE** (historical, no longer present):
 ```c
 if ((PrintChar > 0xA0) && (PrintChar < 0xB7)) {
     for (int i = 0; i < (PrintChar - 0xA0); i++) {
@@ -92,17 +112,19 @@ if ((PrintChar > 0xA0) && (PrintChar < 0xB7)) {
 
 ### Step 4: Buffer Size Adjustments
 
-Since UTF-8 characters can be 3 bytes but display as 1 character, increase the buffer:
+Since UTF-8 characters can be 3 bytes but display as 1 character, the original plan was to increase the buffer:
 
 **OLD CODE**:
 ```c
 static char PrintLine[200];    // 24 chars max * ~8 bytes per line
 ```
 
-**NEW CODE**:
+**PLANNED CODE**:
 ```c
 static char PrintLine[512];    // Allow for multi-byte UTF-8: 24 chars * 3 bytes/char + overhead
 ```
+
+**What actually shipped**: `PrintLine` was kept at `200` bytes (see `peripherals.cpp`). In practice this has been sufficient for the supported line widths; increase it if you extend the printer line width or add characters with longer UTF-8 sequences.
 
 ### Step 5: Test the Integration
 
@@ -113,7 +135,7 @@ python hp82143a_utf8_util.py --test
 
 ## Alternative: Use Buffer Helper Functions
 
-For cleaner code, use the provided buffer helpers:
+The original plan also offered the buffer-helper approach below for cleaner code. **This path was not used in the shipped firmware** — `hp82143a_utf8_printer.h` and these helper functions are not referenced anywhere in the build. It is kept here only as a reference if you want to refactor `Print_task()` to use a buffer-object style instead of direct array indexing.
 
 ```c
 #include "hp82143a_utf8_printer.h"
@@ -198,8 +220,8 @@ Character Codes:
 
 ### Output appears corrupted
 
-1. Check `PrintLine` buffer size (should be ≥512 bytes)
-2. Verify character lookup is using new UTF-8 map
+1. Check `PrintLine` buffer size in `peripherals.cpp` (shipped size is 200 bytes; increase it if you need longer lines or extra headroom)
+2. Verify character lookup is using the `HP82143A_CHAR_MAP_UTF8`/`HP82143A_CHAR_MAP_ASCII` tables in `peripherals.cpp`
 3. Check line length tracking (UTF-8 bytes vs characters)
 
 ### Terminal shows partial characters
@@ -221,16 +243,17 @@ Character Codes:
 
 ## Rollback Instructions
 
-If you need to revert to CP-437:
+The shipped firmware selects the character mapping at runtime with `printer serial` (HP82143A / ASCII / UTF-8), so no code rollback is normally needed — just cycle back to the HP82143A native mode.
 
-1. Keep the old `HP82143_CharMap` string in peripherals.cpp
-2. Use preprocessor directives:
+If you need to restore CP-437 output in code (for example for a custom build):
+
+1. Re-add an `HP82143_CharMap` string in `peripherals.cpp` (it was removed when the table-driven maps were introduced).
+2. Use preprocessor directives to select between it and the table-driven maps, for example:
    ```c
    #define USE_UTF8_PRINTER 1
-   
+
    #if USE_UTF8_PRINTER
-   #include "hp82143a_utf8_charmap.h"
-   // ... new UTF-8 code ...
+   // ... HP82143A_CHAR_MAP_UTF8 / HP82143A_CHAR_MAP_ASCII code ...
    #else
    // ... old CP-437 code ...
    #endif
@@ -259,6 +282,6 @@ For issues or questions about the UTF-8 character map:
 
 ---
 
-**Last Updated**: 2026
-**Status**: Ready for Integration
+**Last Updated**: December 2026
+**Status**: Integrated and shipping (see [Actual Implementation](#actual-implementation))
 **Testing**: Validated with Tabby 1.0+, Windows Terminal 1.13+, iTerm2 3.4+

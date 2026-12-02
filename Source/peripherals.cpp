@@ -24,11 +24,52 @@
  */
 
 #include "peripherals.h"
+#include "hardware/pwm.h"
 
 static uint16_t PrintChar;          // character received from printbuffer
 static char PrintLine[200];         // printbuffer to print single lines for Serial Printer Emulation
 static int PrintLineLen = 0;        // length of the current line in the printbuffer
 static int PrintBufLineLen = 0;     // length of the current line in the printbuffer
+
+class SignallingLed {
+public:
+    void initialize()
+    {
+        constexpr uint16_t wrap = 4095;
+        constexpr float clock_divider = 30.0f;
+        pwm_config config = pwm_get_default_config();
+        pwm_config_set_clkdiv(&config, clock_divider);
+        pwm_config_set_wrap(&config, wrap);
+
+        slice_ = pwm_gpio_to_slice_num(ONBOARD_LED);
+        wrap_ = wrap;
+        gpio_set_function(ONBOARD_LED, GPIO_FUNC_PWM);
+        pwm_init(slice_, &config, true);
+
+        // get maximum intensity from global setting
+        max_led_brightness = globsetting.get(led_brightness);
+        setIntensity(max_led_brightness);
+    }
+
+    inline void setIntensity(uint8_t intensity_percent)
+    {
+        if (intensity_percent > 100) {
+            intensity_percent = 100;
+        }
+        pwm_set_gpio_level(ONBOARD_LED, (static_cast<uint32_t>(wrap_) * intensity_percent) / 100);
+    }
+
+private:
+    uint slice_ = 0;
+    uint16_t wrap_ = 0;
+};
+
+static SignallingLed signalling_led;
+
+void signalling_led_set_intensity(uint8_t intensity_percent)
+{
+    signalling_led.setIntensity(intensity_percent);
+}
 
 const HP82143AChar __in_flash()HP82143A_CHAR_MAP_UTF8[128] = {
     
@@ -378,6 +419,23 @@ inline void hp82143a_send_char(uint8_t hp_code, int (*putchar_func)(int)) {
 
 
 
+// defines for HP82240 printing (translation from HP82143)
+#define HP82240_EOLL         10
+#define HP82240_EOLR          4
+#define HP82240_ESCAPE       27
+#define HP82240_RESET       255     // after ESCAPE
+#define HP82240_SELFTEST    254     // after ESCAPE
+#define HP82240_DW          253     // Double Width
+#define HP82240_SW          252     // Single Width
+#define HP82240_START_UND   251     // Start Underline
+#define HP82240_STOP_UND    250     // Stop Underline
+#define HP82240_ISO8859     249     // Start ISO 8859 character set
+#define HP82240_ROMAN8      248     // Start ROMAN8 character set
+
+#define HP82240_BUFSIZE     200
+#define HP82240_MAXGRAPH    166
+
+#define HP82240_PRINTTIME   1800    // time to print a line in milliseconds (no AC adapter)
 
 static bool irframe_pending = false;   // true when there is an IR frame ready to be sent, but the PIO is still busy sending the previous frame
 static bool serial_pending = false;    // true when there is a serial character ready to be sent
@@ -495,6 +553,7 @@ const ILScope_struct IL_mnemonics[] =
     {0x497, 0x7FF, "*COFF"},    // PILBox Controller Off with IDY
     {0x49A, 0x7FF, "AAU"},      // Auto Address Unconfigure
     {0x49B, 0x7FF, "LPD"},      // Loop Power Down
+    {0x49C, 0x7FF, "*PST"},     // PILBox PASSTHROUGH Command
     {0x4A0, 0x7E0, "DDL"},      // Device Dependent Listener Command         // element #30
     {0x4C0, 0x7E0, "DDT"},      // Device Dependent Talker Command
     {0x400, 0x700, "CMD"},      // All commands filter 0x400-0x4C0
@@ -513,23 +572,22 @@ const ILScope_struct IL_mnemonics[] =
     {0x5E0, 0x7E0, "AMP"},      // Auto Multiple Primary
     {0x500, 0x700, "RDY"},      // Ready
     {0x600, 0x700, "IDY"},      // Identify
-    {0x700, 0x700, "ISR"},      //                          //  element #48
+    {0x700, 0x700, "ISR"},      //                          //  element #49
     };
 
 // General functions for GPIO control
 
 // function to toggle a GPIO signal
-void gpio_toggle(uint signal)
+void __not_in_flash_func(gpio_toggle)(uint signal)
 {
     gpio_put(signal, !gpio_get(signal));
 }
 
 // function to toggle a GPIO signal multiple times, mainly for debugging
-void gpio_pulse(uint signal, uint numtimes)
+void __not_in_flash_func(gpio_pulse)(uint signal, uint numtimes)
 {
     uint i;
-    for (i = 0 ; i < numtimes ; i ++)
-    {
+    for (i = 0 ; i < numtimes ; i ++) {
        gpio_toggle(signal);
        gpio_toggle(signal);
     }    
@@ -549,20 +607,11 @@ void serialport_init()
 
     // Send out a string, with CR/LF conversions
     uart_puts(UART_ID, " UART initialized!\n");
-    // Send out a character without any conversions
-    // uart_putc_raw(UART_ID, 'A');
-
-    // Send out a character but do CR/LF conversions
-    // uart_putc(UART_ID, 'B');
-
 }
 
 void bus_init()
 {
-    gpio_init(ONBOARD_LED);
-
-    gpio_set_dir(ONBOARD_LED, GPIO_OUT);
-    gpio_put(ONBOARD_LED, 1);               // light the led
+    signalling_led.initialize();
 
     //  HP41 inputs
     gpio_init(P_CLK1);
@@ -589,6 +638,7 @@ void bus_init()
     gpio_init(P_SYNC_TIME);
     gpio_set_dir(P_SYNC_TIME, GPIO_OUT);
 
+    // outputs and output enables
     gpio_init(P_DATA_OE);
     gpio_set_dir(P_DATA_OE, GPIO_OUT);
     gpio_put(P_DATA_OE, 0);                 // set to low to disable output driver
@@ -617,9 +667,11 @@ void bus_init()
         gpio_put(P_PWO_OE, 0);               // set to low to disable output driver
     #endif
 
-
     //prepare the IRQ for the PWO rising and falling edge
     gpio_set_irq_enabled_with_callback(P_PWO, GPIO_IRQ_EDGE_RISE | GPIO_IRQ_EDGE_FALL, true, &pwo_callback);
+
+    // claim the doorbell to wake up core1
+    core1_doorbell = multicore_doorbell_claim_unused(0b10, true);
 }
 
 void WandBuffer_init()
@@ -791,6 +843,14 @@ void PrintBuffer_init()
     queue_init(&PrintBuffer, sizeof(uint16_t), PrintBufSize);
 }
 
+void Printer_init()
+{
+    // apply setting to emulation variables where needed
+    // this is for the HP82143A printer
+    SELP9_status = SELP9_status & 0x37FF;             // clear bits 15 and 14 (printer mode) and 11 (OOP)
+    SELP9_status = SELP9_status | (globsetting.get(PRT_mode) << 14);         // apply mode bits
+    SELP9_status = SELP9_status | (globsetting.get(PRT_paper) << 10);        // apply OOP bit
+}
 
 
 // sending data to the IR printer requires the following:

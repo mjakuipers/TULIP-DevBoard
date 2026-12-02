@@ -60,8 +60,9 @@ typedef struct {
 #define COFI   0x495  // COFF with IDY, firmware >= v1.6
 #define CON    0x496  // Controller ON, not used for HP41
 #define COFF   0x497  // Controller OFF
-#define SSRQ   0x49C  // Set Service Request, not used for HP41
-#define CSRQ   0x49D  // Clear Service Request, not used for HP41
+#define PASS   0x49C  // PILBox Passthrough Command
+// #define SSRQ   0x49C  // Set Service Request, obsolete PILBox command
+#define CSRQ   0x49D  // Clear Service Request, obsolete PILBox command
 
 #define NO_PIL 0xFFFF  // indicate no PILBox connected
 
@@ -78,11 +79,13 @@ struct __attribute__((packed))ILScope_line {
 // function definitions in peripherals.cpp
 void gpio_toggle(uint signal);
 void gpio_pulse(uint signal, uint numtimes);
+void signalling_led_set_intensity(uint8_t intensity_percent);
 void serialport_init();
 void bus_init();
 void WandBuffer_init();
 void Print_task();
 void PrintBuffer_init();
+void Printer_init();
 void getIL_mnemonic(uint16_t wFrame, char *mnem);
 void ILscope_task();
 void HPIL_init();

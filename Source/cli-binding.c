@@ -170,6 +170,8 @@ const char* __in_flash()system_cmds[] =
     "owner",     
     "debug",
     "serial",       // program/read the TULIP serial number
+    "sleep",        // view/set the dormant delay
+    "led",
 };
 
 /*
@@ -187,7 +189,8 @@ const char* __in_flash()system_cmds[] =
         #define help_owner      12
         #define help_debug      13  
         #define help_serial     14
-
+        #define help_sleep      15
+        #define help_led        16
 
 */
 
@@ -266,6 +269,12 @@ void onSystemCLI(EmbeddedCli *cli, char *args, void *context)
                 break;
       case help_debug :
                 uif_debug();             // toggle debug level
+                break;
+      case help_sleep :
+                uif_sleep(arg2);       // view/set the dormant delay
+                break;
+      case help_led :
+                uif_led(arg2);           // show/program the maximum LED brightness
                 break;
       default:
           cli_printf("system: unkown command %s\n", arg1);    // unknown command
@@ -2299,7 +2308,7 @@ void initCliBinding() {
     // Command binding for the led command
     CliCommandBinding led_binding = {
             .name = "blink",
-            .help = "blink [b], blink the LED b times, just for testing and fun, 0 toggles the LED status\n",
+            .help = BLINK_HELP_TXT,
             .tokenizeArgs = true,
             .context = NULL,
             .binding = onLed

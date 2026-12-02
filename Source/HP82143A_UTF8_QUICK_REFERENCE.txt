@@ -1,0 +1,109 @@
+# HP82143A UTF-8 Character Map - Quick Reference
+
+## Greek Letters
+```
+0x04 α  0x05 β  0x06 γ  0x08 δ  0x09 σ  0x0B λ  0x0C μ  0x0E τ  0x0F φ  0x10 θ  0x11 Ω  0x7E Σ  0x7B π
+```
+
+## Symbols & Arrows
+```
+0x00 ◆  0x01 ✕  0x03 ←  0x07 ↓  0x0D ∠  0x1D ≠  0x1F ∗  0x7D →
+```
+
+## Accented Characters
+```
+0x13 Å  0x14 å  0x15 Ä  0x16 ä  0x17 Û  0x18 Ö  0x19 Ü  0x1A ü  0x1B Æ  0x1C æ  0x1E £
+```
+
+## ASCII Range
+```
+0x20-0x7F: Standard ASCII (space through DEL)
+           Includes numbers, letters, and common punctuation
+```
+
+## Special Codes
+```
+0xA1-0xB6: Space expansion (1-22 spaces)
+0xE0:      End of Line, Left Justify (EOLL)
+0xE8:      End of Line, Right Justify (EOLR)
+```
+
+## UTF-8 Byte Lengths
+| Count | Bytes Used | Range | Example |
+|-------|-----------|-------|---------|
+| 1-byte | 1 | ASCII | space (0x20) → 0x20 |
+| 2-byte | 2 | Greek/Accented | α → C3 B1 |
+| 3-byte | 3 | Symbols/Arrows | ← → E2 86 90 |
+| 4-byte | 4 | Extended Unicode | (not used) |
+
+## Common HP Calculator Output Patterns
+
+### Scientific Notation (π example)
+```
+HP Code:  0x7B 0x20 0xE0
+Display:  π 
+UTF-8:    CF 80 20 0A
+```
+
+### Greek Letter Results
+```
+HP Code:  0x04 0x0F 0x10 0xA3 0x45
+Display:  α φ θ   E
+UTF-8:    CE B1 CF 86 CE B8 20 20 20 45
+```
+
+### Right-Justified Output
+```
+HP Code:  0x0C 0xE8 (right justify "μ")
+Process:  Add padding, then 0x0D 0x0A
+```
+
+## Integration Checklist
+
+- [ ] Include `hp82143a_utf8_charmap.h` in your project
+- [ ] Include `hp82143a_utf8_printer.h` if using buffering
+- [ ] Ensure CDC/USB serial port is set to UTF-8 encoding
+- [ ] Test with terminal emulator (Tabby, Windows Terminal, etc.)
+- [ ] Verify Greek letter and symbol rendering
+- [ ] Test multi-line output with EOLL/EOLR codes
+- [ ] Check font has complete Unicode support
+
+## Terminal Emulator Settings
+
+### Tabby (Recommended)
+1. Open Settings → Appearance
+2. Set "Character encoding" to "UTF-8"
+3. Choose font with Greek/Math support (DejaVu Sans Mono, Noto Sans Mono)
+
+### Windows Terminal
+1. Open Settings → Default profile → Appearance
+2. Font: DejaVu Sans Mono or JetBrains Mono
+3. UTF-8 is default
+
+### iTerm2 (macOS)
+1. Preferences → Profiles → Terminal
+2. Character Encoding: UTF-8 (default)
+3. Font: Monaco or Monaco for Powerline
+
+## Sending Data Example
+
+```c
+// Sending "α =" to terminal
+uint8_t output[] = {
+    0xCE, 0xB1,      // α (2 bytes)
+    0x20,            // space (1 byte)
+    0x3D             // = (1 byte)
+};
+serial_write(output, sizeof(output));
+```
+
+## Notes
+
+- HP82143A printer width: 24 characters
+- All UTF-8 characters are 1 display position wide
+- Line ending: Always use CRLF (0x0D 0x0A)
+- Null-terminate strings when applicable
+- Handle space codes (0xA1-0xB6) specially for line width calculations
+
+---
+For full documentation, see **HP82143A_UTF8_CHARMAP.md**

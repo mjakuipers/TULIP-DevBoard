@@ -156,14 +156,15 @@ extern "C" {
 #define IR_CLOCK                 32768           // desired IR clock frequency
 #define IROUT_CLOCK             (2 * IR_CLOCK)   // clock frequency for the irout state machine to generate the desired frequency for the IR LED
 
-#define DBG_OUT0                0b0000000000000001
-#define DBG_OUT1                0b0000000000000101
-#define DBG_OUT2                0b0000000000010101
-#define DBG_OUT3                0b0000000001010101
-#define DBG_OUT4                0b0000000101010101
-#define DBG_OUT5                0b0000010101010101
-#define DBG_OUT6                0b0001010101010101
-#define DBG_OUT7                0b0101010101010101
+// used for the debug output state machine
+#define DBG_OUT1                0b0000000000000001
+#define DBG_OUT2                0b0000000000000101
+#define DBG_OUT3                0b0000000000010101
+#define DBG_OUT4                0b0000000001010101
+#define DBG_OUT5                0b0000000101010101
+#define DBG_OUT6                0b0000010101010101
+#define DBG_OUT7                0b0001010101010101
+#define DBG_OUT8                0b0101010101010101
 
 
 // definitions for storing information

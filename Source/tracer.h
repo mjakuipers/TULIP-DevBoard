@@ -226,7 +226,7 @@ extern const char *mnemonics[];
 void TraceBuffer_init();
 void Trace_task();
 
-#define numILmnemonics      49      // number of elements in IL_mnemonics 0.. 48, PILBox commands now included
+#define numILmnemonics      50      // number of elements in IL_mnemonics 0.. 49, PILBox commands now included
 
 
 class Filter {

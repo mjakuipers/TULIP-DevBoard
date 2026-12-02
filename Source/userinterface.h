@@ -80,6 +80,9 @@ void uif_serial(const char *str);          // show/program the TULIP serial numb
 void uif_gpio_status();   // show the GPIO status
 void uif_owner(const char *str);          // show/program the owner of the device
 void uif_debug();               // toggle debug level
+void uif_sleep(const char *str);       // view/set the dormant delay
+void uif_led(const char *str);         // show/program the maximum LED brightness
+
 
 void measure_freqs(void);
 
@@ -130,8 +133,6 @@ void pio_welcome();
 
 extern void usb_sd_eject();
 extern void usb_sd_connect();
-
-void welcome();
 
 void serial_loop();
 

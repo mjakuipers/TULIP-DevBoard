@@ -408,7 +408,8 @@ public:
   // should not be called if a physical module is plugged
   // returns 0 if there is no plugged ROM
   // returns the word from Bank 1 of the enabled Bank is not plugged/enabled
-  uint16_t __not_in_flash() getword(uint16_t addr, uint8_t bank) {
+  // Named RAM sections avoid section type conflicts with other RAM-resident code.
+  uint16_t __not_in_flash("CModules_getword") getword(uint16_t addr, uint8_t bank) {
     // get the page and bank from the address
     int port = PAGE(addr);            // work out the page from the address
     uint8_t bk = bank;                // get the bank number from the bank argument
@@ -527,7 +528,7 @@ public:
 
   // implementation of the WROM command, write a word to the module given the address and the value
   // there is no check if the module is write enabled or in FRAM, this should be done by the caller
-  int __not_in_flash() writeword(uint16_t addr, uint8_t bank, uint16_t word) {
+  int __not_in_flash("CModules_writeword")writeword(uint16_t addr, uint8_t bank, uint16_t word) {
 
     // get the page and bank from the address
     int port = PAGE(addr);            // work out the page from the address
@@ -611,13 +612,13 @@ public:
   // always reads from the active bank of the module
   // Does not check if a module is plugged, this should be done by the caller
   // the address is the address in the module space (0..0xFFFF)
-  uint16_t __not_in_flash() getflags(int port, int bank) {
+  uint16_t __not_in_flash("CModules_getflags") getflags(int port, int bank) {
     // return the flags given port and bank
     return (Pages[port].m_banks[bank].b_img_flags); // return the flags from the image
   }
 
   // set the flags in a Page/Bank
-  void __not_in_flash() setflags(int port, int bank, uint16_t flags) {
+  void __not_in_flash("CModules_setflags") setflags(int port, int bank, uint16_t flags) {
     Pages[port].m_banks[bank].b_img_flags = flags; // set the flags for the image
   }
 
@@ -640,7 +641,7 @@ public:
     Pages[port].m_banks[bank].b_img_flags = flags; // set the flags for the image
   }
 
-  bool __not_in_flash() isEmbeddedROM(int Port, int Bank) {
+  bool __not_in_flash("CModules_isEmbeddedROM") isEmbeddedROM(int Port, int Bank) {
     // get the page and bank from the address
     return (Pages[Port].m_banks[Bank].b_img_flags & BANK_EMBEDDED); // return true if the image is embedded
   }
@@ -715,12 +716,12 @@ public:
     }
   }
 
-  bool __not_in_flash()isPlugged(int port, int bank) {
+  bool __not_in_flash("CModules_isPlugged")isPlugged(int port, int bank) {
     // check if a module is plugged in the given Page/Bank
     return (Pages[port].m_banks[bank].b_img_flags & PAGE_ACTIVE);
   }
 
-  bool __not_in_flash()isEnabled(int port, int bank) {
+  bool __not_in_flash("CModules_isEnabled")isEnabled(int port, int bank) {
     // check if a module is enabled in the given Page/Bank
     return (Pages[port].m_banks[bank].b_img_flags & PAGE_ENABLED);
   }
@@ -998,7 +999,7 @@ public:
 
   // return a word from active bank of the module given the address
   // currently only for ROM images
-  uint16_t __not_in_flash() getword(uint16_t addr) {
+  uint16_t __not_in_flash("CModule_getword") getword(uint16_t addr) {
 
     uint16_t offset = addr & PAGE_MASK;
     uint32_t img = m_page.m_banks[m_page.m_bank].b_img_rom;

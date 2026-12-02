@@ -54,13 +54,13 @@
 .define T0_TIME         26
 .define SYNC_TIME       27
 
-.side_set 2                                     ; 2 pins used for side_set T0_TIME and SYNC_TIME
+.side_set 2                             ; 2 pins used for side_set T0_TIME and SYNC_TIME
 
 public sync_start:                      ; for a forced jump after PWO event
         wait 1 gpio P_SYNC      side 1  ; wait for SYNC to go high, set T0_TIME and clear SYNC_TIME
                                         ; SYNC could already be high in light sleep (standby) but no clocks in that case
                                         ; so maybe wait for first CLK02 rising edge as well??
-                                        ; now atT44, first rising edge of SYNC after PWO, sample ISA INSTRUCTION
+                                        ; now at T44, first rising edge of SYNC after PWO, sample ISA INSTRUCTION
 .wrap_target
 loop_main:                              ; main loop of the ISA/SYNC state machine  
         set x,9                 side 3  ; number of samples for ISA INSTRUCTION, set SYNC_TIME
@@ -255,7 +255,7 @@ static inline void hp41_pio_datain_program_init(PIO pio, uint sm, uint offset,
 
 ; **
 ; ** drive P_DEBUG for debugging to indicate position in core1 C-code
-; ** simply autpull at 16 bits and output these
+; ** simply autopull at 16 bits and output these
 ; ** best to always start and end with a 0 bit
 
 ; **
@@ -303,7 +303,7 @@ static inline void hp41_pio_debugout_program_init(PIO pio, uint sm, uint offset,
     // connect the pins to the PIO for output
     pio_gpio_init(pio, out_base_pin);               // P_DEBUG
 
-    // configure the clock to run at 12.5 MHz, clock divider is 10
+    // configure the clock to run at 15 or 7.5MHz, clock divider is 10
     float clkdiv = 10;
     sm_config_set_clkdiv(&c, clkdiv);
 

@@ -154,7 +154,9 @@ extern "C" {
 #define     usermem_offset      97          // default user memory settings offset in FRAM
 #define     xmem_offset         98          // default xmem settings offset in FRAM
 #define     debug_level         99          // debug level for console output, 0 = no debug, higher values more verbose
-#define     gsettings_end       255         // end of gsettings
+#define     powerdown_delay    100          // delay before power down in seconds after DEEP SLEEP
+#define     led_brightness     101          // maximum brightness for LED (0..100)
+#define     gsettings_end      255          // end of gsettings
 #define     gsettings_lastitem  (gsettings_end + 1)  // to get the total number of items in the array
 
 #define     init_value          0x4041
@@ -211,6 +213,14 @@ class GSettings {
 
         gsettings[PRT_output_mode]  = 1;        // serial printing only
 
+        gsettings[rommap]              = 0;        // default rom map filename, empty for now
+        gsettings[module_offset]       = FRAM_ROMMAP_start;    // default module
+        gsettings[tracer_offset]       = FRAM_TRACER_start;    // default tracer settings
+        gsettings[usermem_offset]      = FRAM_STATUS_REGS_start;
+        gsettings[xmem_offset]         = FRAM_XMEM0_start;         // default xmem settings
+        gsettings[powerdown_delay]     = 10;     // default power down delay in seconds
+        gsettings[led_brightness]      = 50;   // default LED maximum brightness
+
         if (gpio_get(P_PWO) == 0) {
             // when PWO = low we can write to FRAM
             fram_write(SPI_PORT_FRAM, PIN_SPI0_CS, FRAM_gsettings_start, (uint8_t*)gsettings, sizeof(gsettings));
@@ -219,12 +229,6 @@ class GSettings {
             // PWO was high, calculator is running and cannot write to FRAM
             return 0;
         }
-
-        gsettings[rommap]              = 0;        // default rom map filename, empty for now
-        gsettings[module_offset]       = FRAM_ROMMAP_start;    // default module
-        gsettings[tracer_offset]       = FRAM_TRACER_start;    // default tracer settings
-        gsettings[usermem_offset]      = FRAM_STATUS_REGS_start;
-        gsettings[xmem_offset]         = FRAM_XMEM0_start;         // default xmem settings
     }
 
     bool is_initialized() {

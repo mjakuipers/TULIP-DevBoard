@@ -39,6 +39,7 @@
 #include "hardware/gpio.h"
 #include "hardware/uart.h"                      // used for UART0 Printer port
 #include "pico/bootrom.h"
+#include "pico/low_power.h"
 
 #include "hardware/pll.h"
 #include "hardware/clocks.h"
@@ -69,10 +70,9 @@
 
 int main() {
 
-    // set the correct main clock frequency to 125 MHz   
+    // set the correct main clock frequency to 150 MHz   
     // set_sys_clock_khz(75000, true);
     set_sys_clock_khz(TULIP_CLOCK_FAST, true);   // set the Tulip clock to 125 MHz
-
 
     // The previous line automatically detached clk_peri from clk_sys, and
     // attached it to pll_usb, so that clk_peri won't be disturbed by future
@@ -90,37 +90,39 @@ int main() {
     
     uint32_t actual_freq = clock_get_hz(clk_sys);
 
-    // set the peripheral clock to the same frequency to 80MHz be able to set the SPI speed higher
-    // clock_configure(clk_peri, 0, CLOCKS_CLK_PERI_CTRL_AUXSRC_VALUE_CLKSRC_PLL_SYS, 80 * MHZ, 80 * MHZ);
-    // clock_set_reported_hz(clk_peri, 80 * MHZ);
-
-
     // initialize the serial devices
     stdio_init_all();           // initialize stdio for the debug UART
-    serialport_init();          // debug UART on GPIO 0+1
 
-    measure_freqs();
+    
+    init_spi_fram();            // initialize SPI interface for FRAM
+
+    // get the global persistent settings from FRAM and initialize if needed
+    globsetting.retrieve();                 // only works if PWO was low, but we do not check here
+    if (!globsetting.is_initialized()) {
+        globsetting.set_default();
+        globsetting.save();
+    }
+    
+    serialport_init();          // debug UART on GPIO 0+1
 
     // initialize all relevant GPIO
     // enable PWO interrupt to reset SYNC state machine
     bus_init();         // in peripherals.cpp
 
-    // allow some time to stabilize all I/O and USB
-    sleep_ms(1000);    
-    gpio_toggle(ONBOARD_LED);
-    sleep_ms(1000);
-    gpio_toggle(ONBOARD_LED);
-    
+    // sleep_ms(1000);    
+    signalling_led_set_intensity(max_led_brightness);    
+
+    measure_freqs();
+
     // tusb_init();
     tud_init(BOARD_TUD_RHPORT); // initialize the TinyUSB stack
     usbd_serial_init();
 
+     // sleep_ms(1000);
+    signalling_led_set_intensity(max_led_brightness/2);   
+
     // initialize the debug output
     gpio_put(P_DEBUG, true);
-
-    // initialize SPI interface for FRAM
-    init_spi_fram();
-
 
     // all IO is now initialized, especially UART and SPI as these use the peripheral clocks
     // We can now change the system clock without affecting these peripherals
@@ -128,7 +130,7 @@ int main() {
 
     if (!USB_powered) {
         // lower the clock speed to save power when no USB power is present
-        uint div = TULIP_CLOCK_FAST / TULIP_CLOCK_SLOW;
+        uint div = TULIP_CLOCK_FAST / TULIP_CLOCK_SLOW;  // not needed?
         clock_configure(
             clk_sys,
             CLOCKS_CLK_SYS_CTRL_SRC_VALUE_CLKSRC_CLK_SYS_AUX,
@@ -145,53 +147,70 @@ int main() {
         pcf8520_reset();            // reset the RTC
     #endif
 
-    sdcard_init();     // initialize the FatFS system and uSD card SPI interface
+    // initialize the FatFS system and uSD card SPI interface
+    sdcard_init();     
 
     // prepare the HP-IL loop
     HPIL_init();
 
+    // prepare printer variables
+    Printer_init();
+
     measure_freqs();
 
-    // get the global persistent settings and initialize if needed
-    globsetting.retrieve();         // only works if PWO was low, but we do not check here
-    if (!globsetting.is_initialized()) {
-        globsetting.set_default();
-        globsetting.save();
-    }
-
     // initialize trace and printbuffers 
-    TraceBuffer_init();     // only if used, do this dynamic in the future
-    PrintBuffer_init();     // only if used, do this dynamic in the future
-    WandBuffer_init();      // only if used, do this dynamic in the future
+    TraceBuffer_init();                     // only if used, do this dynamic in the future
+    PrintBuffer_init();                     // only if used, do this dynamic in the future
+    WandBuffer_init();                      // only if used, do this dynamic in the future
 
-    initCliBinding();                               // initialization of the embedded-cli
+    initCliBinding();                       // initialization of the embedded-cli
 
-    welcome();                                      // show welcome message on the 'old' user interface
-    gpio_put(ONBOARD_LED, false);                   // switch off LED, this will now light when HP41 bus activity is detected
+    welcome();                              // show welcome message on the 'old' UART user interface
 
-    // initialize Bank registers
-    InitEmulation();
+    InitEmulation();                        // initialize Bank registers
 
-    fram_rommap_init();                             // initialize the FRAM ROM map, only if not already done
+    fram_rommap_init();                     // initialize the FRAM ROM map, only if not already done
 
-    multicore_reset_core1();                        // reset core1 to initial state
+    multicore_reset_core1();                // reset core1 to initial state
  
-    multicore_launch_core1(core1_pio);       // launching core1 code, must be done before starting the PIO state machines
+    multicore_launch_core1(core1_pio);      // launching core1 code
 
     // initialize and start the PIO state machines, report the status in the old CLI
-    pio_init();                             // initialize the PIO state machines, this must be done before using them                     
+    pio_init();                             // initialize the PIO state machines                 
     pio_report();
 
-    // adc_init();                             // initialize the ADC
-    // adc_set_temp_sensor_enabled(true);      // enable the temperature sensor
-    // adc_select_input(4);                    // select the temperature sensor input
+    signalling_led_set_intensity(0);        // switch off LED; bus activity turns it on
 
     // below is the main loop, it never ends
     
     while (true) {
 
-        // send_ir_pulse();         // send a single pulse on the IR output for debugging, remove this later 
+        if (Go_PowerDown) {
+            // initiate power down sequence, Go_PowerDown flag is set from the Power Mode task
+            Go_PowerDown = false;
 
+            // now go in RP2350 SLEEP mode
+            // int rc = low_power_sleep_until_gpio_pin_state(P_PWO, true, true, NULL, false);
+
+            int rc = low_power_sleep_until_irq(NULL);
+
+            // __wfi();
+
+            // reset the state machines and wake up core1, this is the same as the PWO rising edge handling
+            sync_reset();   
+
+            // RE-enable the PWO interrupt after waking up from dormant state
+            gpio_set_irq_enabled_with_callback(P_PWO, GPIO_IRQ_EDGE_RISE | GPIO_IRQ_EDGE_FALL, true, &pwo_callback);
+
+            printf("Woke up from low power sleep\n");
+
+            // lowest possible power with PState
+            // requires reboot or other soft restart after wake up, does not continue after the next line
+            // int rc = low_power_pstate_until_gpio_pin_state(P_PWO, true, true, DORMANT_CLOCK_SOURCE_LPOSC, NULL);
+        }
+        
+        PowerMode_task();           // Verify the HP41 power mode
+       
         tud_task();                 // process the USB interfaces required by TinyUSB
 
         // add a task to check all serial connections and removed from the other tasks
@@ -201,8 +220,6 @@ int main() {
 
         cdc_checker();              // check the status of the CDC ports
         
-        PowerMode_task();           // Verify the HP41 power mode
-
         runCLI();                   // process the 'new' embedded CLI
 
         serial_loop();              // process the 'old' user interface
@@ -216,9 +233,6 @@ int main() {
                                     // only if HP-IL is active
 
         ILscope_task();             // process the IL Scope task for monitoring HP-IL communication
-
-        // Wand_task();             // process the HP41 wand input emulation
-                                    // not needed
 
         // add a task to check for uSD card removal or insertion ??
         // see workaround on https://github.com/carlk3/no-OS-FatFS-SD-SDIO-SPI-RPi-Pico

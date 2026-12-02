@@ -79,7 +79,16 @@ bool USB_powered = false;                   // true when USB power is present
 //   bit 1: SYNC line
 uint8_t HP41_powermode = 0;
 
+absolute_time_t powerdown_start = 0;
+absolute_time_t powerdown_end = 0;
 
+bool Go_PowerDown = false;      // indicate to the main loop to initate power down sequence
+bool Out_PowerDown = false;     // indicate that the system just came out of power down
+bool First_run = false;         // indicate that this is the first run after power up
+
+uint8_t max_led_brightness = 100;   // maximum LED brightness
+
+int core1_doorbell;
 
 char  TPrint[200];
 int   TPrintLen = 0;
@@ -312,124 +321,155 @@ void pio_init()
     // state machines in PIO1
     hp41_pio_isaout_program_init(pio1_pio, isaout_sm, isaout_offset, P_ISA_OUT, P_ISA_OE, 0, 0);
     hp41_pio_dataout_program_init(pio1_pio, dataout_sm, dataout_offset, P_DATA_OUT, P_DATA_OE, P_T0_TIME);
+
     hp41_pio_irout_program_init(pio1_pio, irout_sm, irout_offset, 0, P_IR_LED, 0, clk_div);    // uses only sideset, clock divider added for correct frequency
     hp41_pio_fiout_program_init(pio1_pio, fiout_sm, fiout_offset, P_FI_OE, 0, P_T0_TIME);      // no sideset used here
 
-    // pio_report();
+    // code below to add the value 42 in the sync state machine Y register for the counter
+    pio_sm_put(pio0_pio, sync_sm, 42);                                                           // value 42 in the FIFO; 
+    pio_sm_exec(pio0_pio, sync_sm, pio_encode_pull(false, false) | pio_encode_sideset(2,1));     // pull to OSR
+    pio_sm_exec(pio0_pio, sync_sm, pio_encode_mov(pio_y, pio_osr) | pio_encode_sideset(2,1));    // move OSR to Y, Y now contains 42
 
-    // apply setting to emulation variables where needed
-    // this is for the HP82143A printer
-    SELP9_status = SELP9_status & 0x37FF;             // clear bits 15 and 14 (printer mode) and 11 (OOP)
-
-    // SELP9_status = SELP9_status | (gsettings(PRT_mode) << 14);         // apply mode bits
-    // uint16_t temp = globsetting(PRT_mode);
-    SELP9_status = SELP9_status | (globsetting.get(PRT_mode) << 14);         // apply mode bits
-    SELP9_status = SELP9_status | (globsetting.get(PRT_paper) << 10);        // apply OOP bit
 }
+
+
+void __not_in_flash_func(sync_reset)() {
+    // signalling_led_set_intensity(100); // turn LED on
+    // upon rising edge of PWO
+    // PWO is now high so HP41 is running
+    // reset state machine, next SYNC is imminent
+        
+    // signalling_led_set_intensity(100); // turn LED on
+
+    // enforce a jump to the start of the SYNC state machine
+    pio_sm_clear_fifos(pio0_pio, sync_sm);
+
+    // wait for SYNC to be low, as it may be high if the calc was in standby
+    // then go the the start of the SYNC state machine
+    pio_sm_exec(pio0_pio, sync_sm, pio_encode_wait_gpio(0, P_SYNC) | pio_encode_sideset(2, 1));   
+    pio_sm_exec(pio0_pio, sync_sm, pio_encode_jmp(sync_offset + hp41_pio_sync_offset_sync_start)| pio_encode_sideset(2, 1));  
+
+    // actions for the FI and DATA output state machine
+    pio_sm_exec(pio0_pio, datain_sm, pio_encode_jmp(datain_offset + hp41_pio_datain_offset_data_start));    
+    pio_sm_exec(pio1_pio, fiout_sm, pio_encode_jmp(fiout_offset + hp41_pio_fiout_offset_fiout_start));  
+    pio_sm_clear_fifos(pio1_pio, fiout_sm);  
+    pio_sm_clear_fifos(pio0_pio, datain_sm); 
+    pio_sm_clear_fifos(pio1_pio, isaout_sm); 
+
+    #if (TULIP_HARDWARE == T_DEVBOARD)
+        pio_sm_clear_fifos(pio0_pio, fiin_sm);
+        pio_sm_exec(pio0_pio, fiin_sm, pio_encode_jmp(datain_offset + hp41_pio_datain_offset_data_start));
+    #endif
+        
+        // pio_sm_exec(pio0_pio, datain_sm, pio_encode_jmp(datain_offset + hp41_pio_datain_offset_data_start));    
+        // pio_sm_exec(pio1_pio, fiout_sm, pio_encode_jmp(fiout_offset + hp41_pio_fiout_offset_fiout_start));  
+        // pio_sm_clear_fifos(pio1_pio, fiout_sm);
+        // pio_sm_clear_fifos(pio1_pio, isaout_sm);
+
+    for (int i = 0; i < 16; i++) {
+        // must check if there is any sticky bank set
+        if (TULIP_Pages.Pages[i].m_bank & bank_sticky) {
+            // if the page is sticky then we set the active bank to the sticky bank
+            active_bank[i] = TULIP_Pages.Pages[i].m_bank & 0x0F;   // get the active bank from the sticky bank
+        }
+        else
+            // no sticky bank, so set the active bank to 1
+            active_bank[i] = 1;
+    }  
+    cycle_counter = 0;
+    ramselected = 0;
+
+    // clear FI flags, sometimes a flags gets stuck
+    fi_out1 = 0;
+    fi_out2 = 0;
+
+    // clear the HP-IL output state registers R1R
+    // HPIL_REG[1] = 0;    // R1R to clear the flags and prevent driving FI
+
+    // All housekeeping done, now ring the doorbell to wake up core1
+    multicore_doorbell_set_other_core(core1_doorbell);
+
+}
+
 
 // PWO GPIO callback for resetting the SYNC/ISA state machine
 // called at rising and falling egde of PWO
-void __not_in_flash_func()pwo_callback(uint gpio, uint32_t events) {
+void __not_in_flash_func(pwo_callback)(uint gpio, uint32_t events) {
     if (gpio_get(P_PWO) == 0) {
-        // PWO is now low, HP41 is sleeping, nothing to do
+        // Handling the PWO falling edge: PWO is now low, HP41 is sleeping
         // the HP41 generates no CLK's and the sync and datain state machines will be stalled waiting for a CLK01 or CLK02
         // and data pending in the ISR should be cleared, this is done by enforcing a push
         // there should be no data in the sync sm, but there will be data in the datain sm
+        // ensure that the state machines are ready for the next rising edge or a power down
 
-        pio_sm_exec(pio0_pio, datain_sm, pio_encode_push(0, 0) ); 
+        signalling_led_set_intensity(0); // turn LED off
 
+        // actions for the SYNC state machine
+        pio_sm_clear_fifos(pio0_pio, sync_sm);              // clear all fifo's
+        pio_sm_exec(pio0_pio, sync_sm, pio_encode_push(0, 0) | pio_encode_sideset(2, 1));         
+
+        // function below will fail in the case of calc going STANDBY since SYNC will be high
+        // reconsider this
+        pio_sm_exec(pio0_pio, sync_sm, pio_encode_jmp(sync_offset + hp41_pio_sync_offset_sync_start) | pio_encode_sideset(2, 1));   
+
+        // actions for ISA out state machine
+        pio_sm_clear_fifos(pio1_pio, isaout_sm);
+
+        // actions for DATA in state machine
+        pio_sm_exec(pio0_pio, datain_sm, pio_encode_push(0, 0));         
+        pio_sm_clear_fifos(pio0_pio, datain_sm); 
+        pio_sm_exec(pio0_pio, datain_sm, pio_encode_jmp(datain_offset + hp41_pio_datain_offset_data_start));          
+
+        // actions for FI input state machine, on the DevBoard only
         #if (TULIP_HARDWARE == T_DEVBOARD)
             pio_sm_exec(pio0_pio, fiin_sm, pio_encode_push(0, 0) );
             pio_sm_clear_fifos(pio0_pio, fiin_sm); 
+            pio_sm_exec(pio0_pio, fiin_sm, pio_encode_jmp(datain_offset + hp41_pio_datain_offset_data_start)); 
         #endif
 
-        pio_sm_clear_fifos(pio1_pio, fiout_sm); 
+        // actions for the FI and DATA output state machine
+        pio_sm_exec(pio0_pio, datain_sm, pio_encode_jmp(datain_offset + hp41_pio_datain_offset_data_start));    
+        pio_sm_exec(pio1_pio, fiout_sm, pio_encode_jmp(fiout_offset + hp41_pio_fiout_offset_fiout_start));  
+        pio_sm_clear_fifos(pio1_pio, fiout_sm);     
 
-        pio_sm_exec(pio0_pio, sync_sm, pio_encode_push(0, 0) | pio_encode_sideset(2, 1)); 
-
-        // enforce a jump to the start of the SYNC state machine
-        // hp41_pio_program_init(sync_pio, sync_sm, sync_offset, P_ISA, P_D0_TIME);
-        pio_sm_clear_fifos(pio0_pio, sync_sm);
-        pio_sm_exec(pio0_pio, sync_sm, pio_encode_jmp(sync_offset + hp41_pio_sync_offset_sync_start) | pio_encode_sideset(2, 1));   
-
-        pio_sm_clear_fifos(pio0_pio, datain_sm); 
-        pio_sm_exec(pio0_pio, datain_sm, pio_encode_jmp(datain_offset + hp41_pio_datain_offset_data_start));  
-
-        #if (TULIP_HARDWARE == T_DEVBOARD)
-            pio_sm_exec(pio0_pio, fiin_sm, pio_encode_jmp(datain_offset + hp41_pio_datain_offset_data_start));  
-        #endif
-  
         // initialize bank registers
         for (int i = 0; i < 16; i++) {
             active_bank[i] = 1;
-        }     
-        gpio_put(ONBOARD_LED, 0);           // turn LED off
+        }  
+
         // FI output
         fi_out1 = 0;                       // for flag output driver
         fi_out2 = 0;
 
-        // at the falling edge of PWO we can lower the clock even more if there is no USB power
-        // just testing for now
-        /*
-        if (gpio_get(PICO_VBUS_PIN) == 0) { 
-            clock_configure(
-                    clk_sys,
-                    CLOCKS_CLK_SYS_CTRL_SRC_VALUE_CLKSRC_CLK_SYS_AUX,
-                    CLOCKS_CLK_SYS_CTRL_AUXSRC_VALUE_CLKSRC_PLL_SYS,
-                    TULIP_CLOCK_FAST * 1000,
-                    TULIP_CLOCK_SLOW * 1000);
-        }
-                    */
-    } 
-    else {
+        // clear the signalling LED
+        // gpio_put(PICO_DEFAULT_LED_PIN, 0);
+
+    } else {
         // upon rising edge of PWO
         // PWO is now high so HP41 is running
         // reset state machine, next SYNC is imminent
-
-        // first get the clock back to speed
-
-        /*
-        if (gpio_get(PICO_VBUS_PIN) == 0) {
-            // if there is no USB power then we can set the clock to the slow speed of 75 MHz
-            clock_configure(
-                clk_sys,
-                CLOCKS_CLK_SYS_CTRL_SRC_VALUE_CLKSRC_CLK_SYS_AUX,
-                CLOCKS_CLK_SYS_CTRL_AUXSRC_VALUE_CLKSRC_PLL_SYS,
-                TULIP_CLOCK_FAST * 1000,
-                TULIP_CLOCK_SLOW * 1000);
-        } else {
-            // if there is USB power then we can set the clock to the high speed of 150 MHz
-            clock_configure(
-                clk_sys,
-                CLOCKS_CLK_SYS_CTRL_SRC_VALUE_CLKSRC_CLK_SYS_AUX,
-                CLOCKS_CLK_SYS_CTRL_AUXSRC_VALUE_CLKSRC_PLL_SYS,
-                TULIP_CLOCK_FAST * 1000,
-                TULIP_CLOCK_FAST * 1000);
-        }
-        */
-
         
-        gpio_put(ONBOARD_LED, 1);           // turn LED on
+        signalling_led_set_intensity(max_led_brightness); // turn LED on
 
         // enforce a jump to the start of the SYNC state machine
         pio_sm_clear_fifos(pio0_pio, sync_sm);
+
+        // wait for SYNC to be low, as it may be high if the calc was in standby
+        // then go the the start of the SYNC state machine
+        pio_sm_exec(pio0_pio, sync_sm, pio_encode_wait_gpio(0, P_SYNC) | pio_encode_sideset(2, 1));   
         pio_sm_exec(pio0_pio, sync_sm, pio_encode_jmp(sync_offset + hp41_pio_sync_offset_sync_start)| pio_encode_sideset(2, 1));  
 
-        // code below to add the value 42 in the state machine Y register to be used as a longer counter
-        pio_sm_put(pio0_pio, sync_sm, 42);                                                          // value 42 in the FIFO; 
-        pio_sm_exec(pio0_pio, sync_sm, pio_encode_pull(false, false) | pio_encode_sideset(2,1));    // pull to OSR
-        pio_sm_exec(pio0_pio, sync_sm, pio_encode_mov(pio_y, pio_osr) | pio_encode_sideset(2,1));    // move OSR to Y
-
+        // actions for the FI and DATA output state machine
+        pio_sm_exec(pio0_pio, datain_sm, pio_encode_jmp(datain_offset + hp41_pio_datain_offset_data_start));    
+        pio_sm_exec(pio1_pio, fiout_sm, pio_encode_jmp(fiout_offset + hp41_pio_fiout_offset_fiout_start));  
+        pio_sm_clear_fifos(pio1_pio, fiout_sm);  
         pio_sm_clear_fifos(pio0_pio, datain_sm); 
+        pio_sm_clear_fifos(pio1_pio, isaout_sm); 
 
         #if (TULIP_HARDWARE == T_DEVBOARD)
             pio_sm_clear_fifos(pio0_pio, fiin_sm);
             pio_sm_exec(pio0_pio, fiin_sm, pio_encode_jmp(datain_offset + hp41_pio_datain_offset_data_start));
         #endif
-        
-        pio_sm_exec(pio0_pio, datain_sm, pio_encode_jmp(datain_offset + hp41_pio_datain_offset_data_start));    
-        pio_sm_exec(pio1_pio, fiout_sm, pio_encode_jmp(fiout_offset + hp41_pio_fiout_offset_fiout_start));  
-        pio_sm_clear_fifos(pio1_pio, fiout_sm);
 
         for (int i = 0; i < 16; i++) {
             // must check if there is any sticky bank set
@@ -450,14 +490,15 @@ void __not_in_flash_func()pwo_callback(uint gpio, uint32_t events) {
 
         // clear the HP-IL output state registers R1R
         // HPIL_REG[1] = 0;    // R1R to clear the flags and prevent driving FI
-        
+
+        // All housekeeping done, now ring the doorbell to wake up core1
+        multicore_doorbell_set_other_core(core1_doorbell);
     }
 }
 
 
-void __not_in_flash_func()debug_out(uint16_t pattern) {
+void __not_in_flash_func(debug_out)(uint16_t pattern) {
     // send pulses to the P_DEBUG pin
-
     pio_sm_put(pio0_pio, debugout_sm, pattern);
 }
 
@@ -504,7 +545,7 @@ void wakemeup_41()
         // jump to the label to wait for CLK02 with ISA_OE high
         pio_sm_exec(pio1_pio, isaout_sm, pio_encode_jmp(isaout_offset + hp41_pio_isaout_offset_isa_poweron) | pio_encode_sideset(1, 1));
 
-        busy_wait_us(15);    // wait 15 us
+        busy_wait_us(10);    // wait 10 us
 
         // and stop driving ISA_OUT and ISA_OE by setting both low again
         // jump back to the start of the state machine
@@ -536,7 +577,6 @@ void shutdown_41()
         busy_wait_us(5);                 // wait 5 us
         gpio_put(P_PWO_OE, 0);           // drive PWO_OE low
     #endif
-    
 }
  
 
@@ -553,13 +593,11 @@ bool ir_busy()
     return pio_sm_is_tx_fifo_full(pio1_pio, irout_sm);
 }
 
-
 void send_ir_pulse() {
     // send a single pulse on the IR output for debugging
     pio_sm_exec(pio1_pio, irout_sm, pio_encode_set(pio_x, 0) | pio_encode_sideset(1, 0));
     pio_sm_exec(pio1_pio, irout_sm, pio_encode_jmp(irout_offset + hp41_pio_irout_offset_hilo_loop) | pio_encode_sideset(1, 0));
 }
-
 
 // for external equipment to be able to set an FI flag
 void setflag_FI0()
@@ -567,7 +605,6 @@ void setflag_FI0()
     fi_out1 = fi_out1 | FI_00;
     sendflag = true;
 }
-
 
 // initialze emulation after powerup
 void InitEmulation()
@@ -580,7 +617,7 @@ void InitEmulation()
 
 // check if a usermemory address exists
 // returns the offset in FRAM if it exists, or 0 if it does not exist
-uint32_t __not_in_flash_func()exist_usermem(uint32_t address)
+uint32_t __not_in_flash_func(exist_usermem)(uint32_t address)
 {
     uint16_t xmem_mods;
     uint16_t umem_mods;
@@ -618,7 +655,7 @@ uint32_t __not_in_flash_func()exist_usermem(uint32_t address)
 // modeled after hpil_rw in V41 (by Christoph Giesseling)
 //  reg - register number
 //  n   - value
-void __not_in_flash_func()HPIL_writereg(uint8_t reg, uint16_t n)
+void __not_in_flash_func(HPIL_writereg)(uint8_t reg, uint16_t n)
 {
     n &= 0xFF; 
     TraceLine_next.frame_out = 0xFFFF;               // default if no frame is sent
@@ -668,7 +705,7 @@ void __not_in_flash_func()HPIL_writereg(uint8_t reg, uint16_t n)
 
 
 // prepare the fi_out variables from the HP-IL flags
-void __not_in_flash_func()HPIL_sendflags()
+void __not_in_flash_func(HPIL_sendflags)()
 {
     // at this time we can update the HP-IL flags
     // simply set the FI flags according to the HP-IL register
@@ -724,6 +761,219 @@ void __not_in_flash_func()HPIL_sendflags()
 }
 
 
+// ---------------------------------------------------------------------------
+// Power mode transition handling, see PowerMode_task() below
+//
+// The global variable USB_powered is set to true if USB power is present, and false if not
+// The global variable HP41_powermode is set to the current power mode of the HP41, which can be one of the following:
+//  PowerMode_Running
+//  PowerMode_LightSleep
+//  PowerMode_DeepSleep
+//
+// Possible power states for the TULIP          calc                    TULIP
+//    VBUS      PWO         SYNC     Counter
+//      0        0           0       expired    DeepSleep_DORMANT       DORMANT
+//      0        0           0       running    DeepSleep_counting      75MHz counting
+//      0        0           1       x          LightSleep              75MHz
+//      0        1           x       x          Running                 75MHz
+//      1        0           0       x          DeepSleep + USB         150MHz
+//      1        0           1       x          LightSleep + USB        150MHz
+//      1        1           x       x          Running + USB           150MHz
+//
+// transition codes reported to the tracer (stored in the lower bits of the time-tag):
+//     0x00 - no change / unknown event
+//     0x01 - deep sleep  -> light sleep transition (unexpected)
+//     0x02 - light sleep -> deep sleep transition
+//     0x03 - deep sleep  -> running transition
+//     0x04 - light sleep -> running transition
+//     0x05 - running     -> light sleep transition
+//     0x06 - running     -> deep sleep transition
+//     0x10 - external trigger        (reserved, not yet generated)
+//     0x11 - wake-up by ISA trigger  (reserved, not yet generated)
+// ---------------------------------------------------------------------------
+
+// lookup table [prev_mode][new_mode] -> transition code, indexed by the PowerMode_xxx
+// defines (0 = Undefined, 1 = Running, 2 = LightSleep, 3 = DeepSleep)
+static const uint8_t power_transition_code[4][4] = {
+    /* from \ to     Undefined  Running  LightSleep  DeepSleep */
+    /* Undefined  */ { 0x00,    0x00,    0x00,       0x00 },
+    /* Running    */ { 0x00,    0x00,    0x05,       0x06 },
+    /* LightSleep */ { 0x00,    0x04,    0x00,       0x02 },
+    /* DeepSleep  */ { 0x00,    0x03,    0x01,       0x00 },
+};
+
+static const char *power_mode_name(uint8_t mode)
+{
+    switch (mode) {
+        case PowerMode_Running:    return "Running";
+        case PowerMode_LightSleep: return "Light Sleep";
+        case PowerMode_DeepSleep:  return "Deep Sleep";
+        default:                   return "Undefined";
+    }
+}
+
+// (re)configure the CPU clock speed and the IR output PIO state machine clock divider,
+// this must be redone every time clk_sys changes speed
+static void set_cpu_clock_speed(bool fast)
+{
+    float clk_div;
+
+    clock_configure(clk_sys,
+                    CLOCKS_CLK_SYS_CTRL_SRC_VALUE_CLKSRC_CLK_SYS_AUX,
+                    CLOCKS_CLK_SYS_CTRL_AUXSRC_VALUE_CLKSRC_PLL_SYS,
+                    TULIP_CLOCK_FAST * 1000,
+                    (fast ? TULIP_CLOCK_FAST : TULIP_CLOCK_SLOW) * 1000
+    );
+
+    // the irout state machine clock divider depends on clk_sys, so it must be reinitialized
+    // whenever the system clock speed changes
+    pio_sm_set_enabled(pio1_pio, irout_sm, false);   // disable the state machine before changing the program
+    clk_div = (float)clock_get_hz(clk_sys) / (float)IROUT_CLOCK;
+    hp41_pio_irout_program_init(pio1_pio, irout_sm, irout_offset, 0, P_IR_LED, 0, clk_div);    // uses only sideset, clock divider added for correct frequency
+
+    printf(fast ? "USB power detected, CPU set to 150 MHz\n"
+                : "USB power lost, CPU set to 75 MHz\n");
+}
+
+// check for a change in USB power and adjust the CPU clock speed accordingly;
+static void check_usb_power()
+{
+    bool usb_now = gpio_get(PICO_VBUS_PIN);
+
+    if (usb_now != USB_powered) {
+        USB_powered = usb_now;
+        set_cpu_clock_speed(USB_powered);
+        // Out_PowerDown = false;    // handled: clear the flag so this only runs once per wake-up
+    }
+}
+
+// read the PWO/SYNC lines and translate them into a PowerMode_xxx value
+//   - Running:     PWO high
+//   - Light Sleep: PWO low, SYNC high
+//   - Deep Sleep:  PWO low, SYNC low
+static uint8_t read_hp41_power_mode()
+{
+    if (gpio_get(P_PWO)) {
+        return PowerMode_Running; 
+    }
+    return gpio_get(P_SYNC) ? PowerMode_LightSleep : PowerMode_DeepSleep;
+}
+
+// (re)start the power-down delay timer whenever deep sleep is (re)entered, and request a
+// DORMANT power down once the delay has elapsed and there is no USB power
+// a powerdown_delay setting of 0 (or less) disables this feature entirely: DORMANT mode
+// is then never requested, regardless of how long Deep Sleep lasts
+static void handle_deep_sleep_timer(uint8_t prev_mode)
+{
+    int power_delay = globsetting.get(powerdown_delay);    // delay in seconds from the global settings
+
+    if (power_delay <= 0) {
+        // power-down-after-delay feature is disabled, never go in SLEEP/DORMANT mode
+        return;
+    }
+
+    if (((prev_mode != PowerMode_DeepSleep) && (HP41_powermode == PowerMode_DeepSleep)) && !USB_powered) {
+        // just entered deep sleep, (re)start the power-down delay timer
+        powerdown_start = get_absolute_time();
+        powerdown_end = delayed_by_us(powerdown_start, (int64_t)power_delay * 1000000);
+        printf("HP41 Power Mode: Entered Deep Sleep, starting power-down timer for %d seconds\n", power_delay);
+        return;
+    }
+
+    // still in deep sleep, check if the power-down delay has elapsed
+    if (!USB_powered && time_reached(powerdown_end)) {
+        printf("HP41 Power Mode: Power Down timer expired\n");
+        // powerdown_end = 0;
+        Go_PowerDown = true;
+    }
+}
+
+// report a power mode transition on the UART and to the tracer as a time-tagged event,
+// and save persistent state to FRAM when the HP41 stops running
+static void report_power_transition(uint8_t prev_mode, uint8_t new_mode, uint8_t transition_code)
+{
+    struct TLine TraceLineTimeTag;
+
+    int64_t us_elapsed;
+
+    // commented out all printf statements, these are to the UART and delay processing
+
+    printf("HP41 Power Mode: %s -> %s%s\n", power_mode_name(prev_mode), power_mode_name(new_mode),
+           (transition_code == 0x01) ? " (unexpected)" : "");
+
+    t_end = get_absolute_time();                                // this is now
+
+    PowerLine.cycle_number = cycle_counter;
+    PowerLine.new_mode = new_mode;
+    PowerLine.prev_mode = prev_mode;
+    PowerLine.t_end = t_end;
+    PowerLine.t_start = t_start;
+
+    us_elapsed = absolute_time_diff_us(t_start, t_end);         // get elapsed time in microseconds
+    t_start = t_end;                                            // reset start time for next measurement
+
+    // put the elapsed time in the HP-IL register set
+    // the time is a 64-bit value, store this in HP-IL registers 0..7, these are each 8 bits
+    // simply put the value in that storage area, and the tracer task will read it and put it in the correct format for the time tag
+    memcpy(&TraceLineTimeTag.HPILregs[0], &us_elapsed, sizeof(int64_t));
+
+    // set bit 29 of data2 to indicate that this is a time tag, and put the power mode transition code in ramslct
+    TraceLineTimeTag.data2 = (1 << 29);
+    TraceLineTimeTag.ramslct = transition_code;
+    TraceLineTimeTag.cycle_number = cycle_counter;
+
+    queue_try_add(&TraceBuffer, &TraceLineTimeTag);             // add to the TraceBuffer, non blocking of course
+
+    // the HP41 just stopped running (PWO went low): save any dirty persistent state to FRAM
+    if (prev_mode == PowerMode_Running && new_mode != PowerMode_Running) {
+        // printf("HP41 stopped running, saving global settings to FRAM\n");
+        globsetting.save();              // save global settings to FRAM
+
+        if (Banks_dirty) {
+            // save the ROM map to FRAM
+            // printf("HP41 stopped running, saving dirty ROM map to FRAM\n");
+            TULIP_Pages.save();
+            Banks_dirty = false;            // reset dirty flag
+        }
+    }
+}
+
+// check the HP41 and USB Power Mode, constantly called from the main loop
+// all power mode transitions are monitored here and this is the only place where the CPU clock is changed
+//
+// Job 1: Monitor USB power changes and adjust CPU clock speed accordingly
+//        - Low power mode when USB is removed, high power mode when USB appears
+// Job 2: Detect HP41 power mode transitions (Running / Light Sleep / Deep Sleep) and
+//        report them to the tracer (if connected)
+// Job 3: Manage the power-down delay timer and request a DORMANT power down once Deep
+//        Sleep has lasted long enough and there is no USB power
+//
+// To do: - verify power up state when the TULIP is first run (suspicion that an unpowered
+//          TULIP goes into high power mode when plugged into an HP41 without USB connected)
+void PowerMode_task()
+{
+    uint8_t prev_mode = HP41_powermode;
+    uint8_t new_mode;
+
+    // check for USB power changes and adjust CPU clock speed accordingly
+    check_usb_power();
+
+    // check the HP41 power mode for changes
+    HP41_powermode = read_hp41_power_mode();
+    
+    if ((HP41_powermode == PowerMode_DeepSleep) && !USB_powered) {
+        // HP41 has just gone to DEEP SLEEP, but never on USB power
+        handle_deep_sleep_timer(prev_mode);
+    }
+
+    if (HP41_powermode == prev_mode) {
+        return;    // no change, nothing to report
+    }
+
+    report_power_transition(prev_mode, HP41_powermode, power_transition_code[prev_mode][HP41_powermode]);
+}
+
+
 // check the HP41 and USB Power Mode, constantly called from the main loop
 // all power mode transitions are monitored here and this is the only place where the CPU clock is changed
 
@@ -733,7 +983,8 @@ void __not_in_flash_func()HPIL_sendflags()
 //  PowerMode_LightSleep
 //  PowerMode_DeepSleep
 
-void PowerMode_task()
+/*
+void PowerMode_task_()
 {
 
     uint8_t prev_mode = 0;
@@ -755,12 +1006,12 @@ void PowerMode_task()
             );
 
             // adjust the speed or the irout state machine
-            pio_sm_set_enabled(pio1_pio, irout_sm, false);   // disable the state machine before changing the program
+            // pio_sm_set_enabled(pio1_pio, irout_sm, false);   // disable the state machine before changing the program
             clk_div = (float)clock_get_hz(clk_sys) / (float)IROUT_CLOCK;
-            hp41_pio_irout_program_init(pio1_pio, irout_sm, irout_offset, 0, P_IR_LED, 0, clk_div);    // uses only sideset, clock divider added for correct frequency
+            // hp41_pio_irout_program_init(pio1_pio, irout_sm, irout_offset, 0, P_IR_LED, 0, clk_div);    // uses only sideset, clock divider added for correct frequency
 
             // and report to the UART
-            printf("USB power detected, CPU set to 150 MHz\n");
+            // printf("USB power detected, CPU set to 150 MHz\n");
         } else {
             // USB power is removed, set CPU to 75 MHz
             clock_configure(clk_sys,
@@ -771,14 +1022,17 @@ void PowerMode_task()
             );
 
             // adjust the speed or the irout state machine
-            pio_sm_set_enabled(pio1_pio, irout_sm, false);   // disable the state machine before changing the program
+            // pio_sm_set_enabled(pio1_pio, irout_sm, false);   // disable the state machine before changing the program
             clk_div = (float)clock_get_hz(clk_sys) / (float)IROUT_CLOCK;
-            hp41_pio_irout_program_init(pio1_pio, irout_sm, irout_offset, 0, P_IR_LED, 0, clk_div);    // uses only sideset, clock divider added for correct frequency
+            // hp41_pio_irout_program_init(pio1_pio, irout_sm, irout_offset, 0, P_IR_LED, 0, clk_div);    // uses only sideset, clock divider added for correct frequency
 
             // and report to the UART
-            printf("USB power lost, CPU set to 75 MHz\n");
+            // printf("USB power lost, CPU set to 75 MHz\n");
         }
     }
+    
+
+    // return;
 
     // now handle changes in the HP41 power mode, these are reprorted to the tracer (if connected)
     // some transitions will actually change the the CPU clock speed
@@ -824,16 +1078,16 @@ void PowerMode_task()
             HP41_powermode = PowerMode_LightSleep;
             if (prev_mode == PowerMode_Running) {
                 PMode = 0x05; // running -> light sleep transition
-                printf("HP41 Power Mode: Running -> Light Sleep\n");
+                // printf("HP41 Power Mode: Running -> Light Sleep\n");
             } else if (prev_mode == PowerMode_LightSleep) {
                 PMode = 0x00; // no change
 
             } else if (prev_mode == PowerMode_DeepSleep) {
                 PMode = 0x01; // deep sleep -> light sleep transition, which should not be possible
-                printf("HP41 Power Mode: Deep Sleep -> Light Sleep (unexpected)\n");
+                // printf("HP41 Power Mode: Deep Sleep -> Light Sleep (unexpected)\n");
             } else {
                 PMode = 0x00; // unknown event
-                printf("HP41 Power Mode: Unknown event\n");
+                // printf("HP41 Power Mode: Unknown event\n");
             }
 
         } else {
@@ -841,15 +1095,15 @@ void PowerMode_task()
             HP41_powermode = PowerMode_DeepSleep;
             if (prev_mode == PowerMode_Running) {
                 PMode = 0x06; // running -> deep sleep transition
-                printf("HP41 Power Mode: Running -> Deep Sleep\n");
+                // printf("HP41 Power Mode: Running -> Deep Sleep\n");
             } else if (prev_mode == PowerMode_LightSleep) {
                 PMode = 0x02; // light sleep -> deep sleep transition
-                printf("HP41 Power Mode: Light Sleep -> Deep Sleep\n");
+                // printf("HP41 Power Mode: Light Sleep -> Deep Sleep\n");
             } else if (prev_mode == PowerMode_DeepSleep) {
                 PMode = 0x00; // no change
             } else {
                 PMode = 0x00; // unknown event
-                printf("HP41 Power Mode: Unknown event\n");
+                // printf("HP41 Power Mode: Unknown event\n");
             }
         }
     }
@@ -895,13 +1149,13 @@ void PowerMode_task()
         if ((HP41_powermode != PowerMode_Running)) {
             
             // save the global settings to FRAM
-            printf("HP41 stopped running, saving global settings to FRAM\n");
+            // printf("HP41 stopped running, saving global settings to FRAM\n");
             globsetting.save();              // save global settings to FRAM
 
             // if the banks are dirty we need to save the ROM map to FRAM
             if (Banks_dirty) {
                 // save the ROM map to FRAM
-                printf("HP41 stopped running, saving dirty ROM map to FRAM\n");
+                // printf("HP41 stopped running, saving dirty ROM map to FRAM\n");
                 TULIP_Pages.save();
                 Banks_dirty = false;            // reset dirty flag
             }          
@@ -909,6 +1163,13 @@ void PowerMode_task()
     }
 
     // if there is no change do nothing
+}
+    */
+
+// Handle the doorbell set from core0
+void core1_doorbell_irq() {
+    // Just clear the interrup
+    multicore_doorbell_clear_current_core(core1_doorbell);
 }
 
 
@@ -982,12 +1243,14 @@ void __not_in_flash_func(core1_pio)()
     bool sendcarry = false;         // set to true if carry at D0_TIME must be sent
     TraceLine.frame_out = 0xFFFF;   // default if no frame is sent
 
+    // set the doorbell irq handler for core1
+    uint32_t doorbell_irq = multicore_doorbell_irq_num(core1_doorbell);
+    irq_set_exclusive_handler(doorbell_irq, core1_doorbell_irq);
+    irq_set_enabled(doorbell_irq, true);
 
     // core1 code must be running before starting the SYNC/ISA State Machine
     // PIO State Machine is already running
     // get data from the SYNC/ISA State Machine FIFO and put it in the ISA buffer
-
-    printf("\n core1 starting ...\n\n");
 
     while(1)
     {
@@ -1008,9 +1271,18 @@ void __not_in_flash_func(core1_pio)()
         // this makes for a quick decision if it is a real instruction (SYNC high) or data (SYNC low)
         // to get right justified INSTRUCTION bits simply shift 20 bits, the SYNC bit is in bit 11
 
+        // wait here, in all cases, while PWO is low (HP41 light or deep sleep)
+        // the if maybe should be replaced by a while because other interrupts will also wake up core1
+
+        if (!gpio_get(P_PWO)) {
+            // wait for core1's own PWO interrupt on the rising edge top wake up from __wfi()
+            pio_sm_put(pio0_pio, debugout_sm, DBG_OUT1);
+            __wfi();
+        }
+
         rx_inst = pio_sm_get_blocking(pio0_pio, sync_sm) >> 20;     // first read is INSTRUCTION
 
-        pio_sm_put(pio0_pio, debugout_sm, DBG_OUT0);
+        pio_sm_put(pio0_pio, debugout_sm, DBG_OUT2);
 
         TraceLine.cycle_number = cycle_counter;
         cycle_counter++;                             
@@ -1048,7 +1320,7 @@ void __not_in_flash_func(core1_pio)()
                 data_out_active = true;
                 read_pending = true;
             }          
-            else if (globsetting.get(HP82153A_enabled) && (prphselected == PRPH_wand)){
+            else if (globsetting.get(HP82153A_enabled) && (prphselected == PRPH_wand)) {
                 // Wand active and selected, so may need to send data
                 // ROM has checked if data is actually in the buffer
                 // that is already in the cached Wand data due to speed 
@@ -1057,8 +1329,8 @@ void __not_in_flash_func(core1_pio)()
                 // queue_try_remove(&WandBuffer, &WandCached);
                 regdata = WandCached & 0xFF;    // ensure that 8 bits are transferred, issue #25
                 WandCached = 0xFFFF;            // mark cache as consumed
-                pio_sm_put_blocking(pio1_pio, dataout_sm, regdata);  // send the data
-                pio_sm_put_blocking(pio1_pio, dataout_sm, 0);  // send the data
+                pio_sm_put_blocking(pio1_pio, dataout_sm, regdata);     // send the data
+                pio_sm_put_blocking(pio1_pio, dataout_sm, 0);           // send the data
                 data_out_active = true;
             }
         } 
@@ -1258,7 +1530,7 @@ void __not_in_flash_func(core1_pio)()
 
         } 
   
-        pio_sm_put(pio0_pio, debugout_sm, DBG_OUT1);
+        pio_sm_put(pio0_pio, debugout_sm, DBG_OUT2);
      
         // ========================================================================
         // T0   T0   T0   T0   T0   T0   T0   T0   T0   T0   T0   T0   T0   T0   T0
@@ -1294,10 +1566,10 @@ void __not_in_flash_func(core1_pio)()
         // when we get out of the previous loop we can continue if PWO is still high
 
         // for debugging       
-        pio_sm_put(pio0_pio, debugout_sm, DBG_OUT2);
+        pio_sm_put(pio0_pio, debugout_sm, DBG_OUT3);
 
-        if (gpio_get(P_PWO)){ 
-            // PWO is high, so we can read DATA at T0
+        if (gpio_get(P_PWO)) { 
+            // only if PWO is high, so we can read DATA at T0
             rx_data2 = pio_sm_get_blocking(pio0_pio, datain_sm);        //  blocking read from datain state machine
 
             // when we get here there is also data in the FI input state machine
@@ -1560,398 +1832,409 @@ void __not_in_flash_func(core1_pio)()
             // end of incoming HP-IL handling
                         
 
-            pio_sm_put(pio0_pio, debugout_sm, DBG_OUT3);
+            pio_sm_put(pio0_pio, debugout_sm, DBG_OUT4);
 
             // =================================================================================
             // T30   T30   T30   T30   T30   T30   T30   T30   T30   T30   T30   T30   T30   T30
             // PWO is high, HP41 still running, get ISA ADDRESS
 
-            rx_addr = pio_sm_get_blocking(pio0_pio, sync_sm);           // 2nd read from SYNC/ISA state machine is ADDRESS
-            rom_addr = rx_addr >> 16;                                   // to get the current address
-            TraceLine_next.isa_address = rom_addr;
+            // the blocking read may fail after an forced MEMORY LOST on halfnut machines by doing [BSP]-[ON]
+            // this triggers an extra PWO event at about 20 CLK01 clocks after T0 while waiting for the adddress
+            // the blocking is removed and an extra check on PWO is done
 
-            // at this point we have a valid address which is left justified in rx_addr and right justified in rom_addr
-            // this can be used to check for a ROM hit, read data and present it on the ISA output
-
-            // this is the place to handle the ROM mapping and bankswitching 
-
-            // monitor ENBANK instructions for tracing, not used for reading ROM images
-            // must isolate page for correct handling
-            // take care of the following:
-            //   HP41CX, ENBANK in Page 3 actually switched Page 5 active bank
-            //   for Port 8/9, A/B, C/D and E/F both banks are swichted
-            //   
-
-            rom_pg = (rom_addr & 0xF000) >> 12;                             // right aligned page number
-            banktoswitch = 0;                                               // default no bankswitching
-
-            // Bankswitch instructions are:
-            // ENBANK1      0x100   0b0001.0000.0000.0000
-            // ENBANK2      0x180   0b0001.1000.0000.0000
-            // ENBANK3      0x140   0b0001.0100.0000.0000
-            // ENBANK4      0x1C0   0b0001.1100.0000.0000
-
-            
-            switch (rx_inst) {
-                case inst_ENBANK1:     
-                    banktoswitch = 1;
-                    break;
-                case inst_ENBANK2:
-                    banktoswitch = 2;
-                    break;
-                case inst_ENBANK3:
-                    banktoswitch = 3;
-                    break;
-                case inst_ENBANK4:
-                    banktoswitch = 4;
-                    break;                  
-                default:
-                    banktoswitch = 0;       // if there was no ENBANKx instruction, do nothing
-                    break;
+            while (pio_sm_is_rx_fifo_empty(pio0_pio, sync_sm) && (gpio_get(P_PWO) != 0)) {
+                ; // do nothing wait for either data in RX FIFO or PWO going low
             }
 
-            if (banktoswitch != 0) {
-                rx_inst_t = rx_inst;
-                // only if there is an ENBANKx instruction
-                if (rom_pg == 3) {
-                    // HP41CX, ENBANK in Page 3 actually switched Page 5 active bank
-                    active_bank[5] = banktoswitch;
-                }
-                else if ((rom_pg >= 8)) {
-                    // switching for Port 8/9, A/B, C/D and E/F odd and even Pages
-                    // also enables bank switching for any other page
-                    active_bank[rom_pg & 0xFFFE]     = banktoswitch;
-                    active_bank[(rom_pg & 0xFFFE) + 1] = banktoswitch;
-                }
-                else {
-                    // normal bankswitching for single page, mainly intended for Pages 4, 6, 7
-                    active_bank[rom_pg] = banktoswitch;
-                }
+            if (gpio_get(P_PWO) != 0) {
+                // PWO still high while data is available
 
-                // the bankswitching is done, but a check needs to be done if this is sticky or not
-                // if the page is not enabled then the bank is not sticky, so no need to
-                if ((TULIP_Pages.Pages[rom_pg].m_bank & bank_sticky) && TULIP_Pages.isEnabled(rom_pg, 1)) {
-                    // set the active bank for both the odd and even pages
-                    Banks_dirty = true;          // mark the banks as dirty, so they need to be updated
-                    TULIP_Pages.Pages[(rom_pg & 0xFFFE)].m_bank     = bank_sticky + banktoswitch;     // set the new sticky bank for the even page
-                    TULIP_Pages.Pages[(rom_pg & 0xFFFE) + 1].m_bank = bank_sticky + banktoswitch;     // and for the odd page
-                }
-            }
+                rx_addr = pio_sm_get_blocking(pio0_pio, sync_sm);           // 2nd read from SYNC/ISA state machine is ADDRESS
 
-            // we can now add the Bank information to the Traceline
-            enabled_bank = active_bank[rom_pg];          // this is the currently enabled bank for the page
+                rom_addr = rx_addr >> 16;                                   // to get the current address
+                TraceLine_next.isa_address = rom_addr;
 
-            pio_sm_put(pio0_pio, debugout_sm, DBG_OUT4);
+                // at this point we have a valid address which is left justified in rx_addr and right justified in rom_addr
+                // this can be used to check for a ROM hit, read data and present it on the ISA output
 
-            // Read the ROM, embedded or from FLASH
-            isa_out_data = 0xffff;              // default if ROM is not enabled
+                // this is the place to handle the ROM mapping and bankswitching 
 
-            page_addr = rom_addr & 0x0FFF;      // address within the page, right aligned
+                // monitor ENBANK instructions for tracing, not used for reading ROM images
+                // must isolate page for correct handling
+                // take care of the following:
+                //   HP41CX, ENBANK in Page 3 actually switched Page 5 active bank
+                //   for Port 8/9, A/B, C/D and E/F both banks are swichted
+                //   
 
-            // must do an extra check here
-            // if the Page is not enabled and the Bank > 1 a check is needed if there is a Bank 1 plugged
-            if ((enabled_bank > 1) && !TULIP_Pages.isEnabled(rom_pg, enabled_bank) && TULIP_Pages.isEnabled(rom_pg, 1)) {
-                // get the word from Bank 1
-                // special case for the Advantage Module
-                isa_out_data = TULIP_Pages.getword(rom_addr, 1);  // get the word from Bank 1
-            } else {            
-                if (TULIP_Pages.isEnabled(rom_pg, enabled_bank)) {
-                    // check if the page is enabled, if not then return empty data
-                    // this is for the TULIP pages, which are not always enabled
+                rom_pg = (rom_addr & 0xF000) >> 12;                             // right aligned page number
+                banktoswitch = 0;                                               // default no bankswitching
 
-                    // check if the polling entries are addressed and if polling is disabled
-                    if ( !((page_addr >= 0x0FF4) && (page_addr <= 0x0FFA) && (TULIP_Pages.getflags(rom_pg,enabled_bank) & PAGE_POLLING))) {
-                        // polling entries, but polling is disabled, so return empty data
-                        isa_out_data = TULIP_Pages.getword(rom_addr, enabled_bank);  // get the word from Bank 1
-                    }              
-                }
-            }
-
-            if (isa_out_data != 0xFFFF) {
-                // not an empty page so return valid data
-                // otherwise nothing will be returned
-
-                // we must force the state machine to jump to the offset of the isa instruction out
-                // normally it is stalled waiting for data right before sending the carry out at D0_TIME
-                // this is for faster handling of the carry as we have only 2 clock cycles for that
-                // pio_encode_sideset(1, 1), to also use the sideset here (1 sideset bit, value 1), otherwise ISA_OE wil be forced low
-                // to be OR'ed with the encoded jump instruction
-                pio_sm_exec(pio1_pio, isaout_sm, pio_encode_jmp(isaout_offset + hp41_pio_isaout_offset_isa_inst_out) | pio_encode_sideset(1, 0)); 
-
-                // now ready to put the instruction in the TX FIFO, the rest is done by the PIO state machine
-                // the state machine will send out the ISA instruction at the right time, no need to worry about that here
-                // just make sure that this is done before the start of SYNC_TIME
-                // this is blocking, but the FIFO should  always be empty
-                pio_sm_put_blocking(pio1_pio, isaout_sm, isa_out_data); 
-            }
-
-            pio_sm_put(pio0_pio, debugout_sm, DBG_OUT5);
-
-            // =================================================================================
-            // T32   T32   T32   T32   T32   T32   T32   T32   T32   T32   T32   T32   T32   T32
-            // handling of ISA address now complete
-            // next up is capture the first part of DATA, D31..D0
-
-            rx_data1 = pio_sm_get_blocking(pio0_pio, datain_sm);                 // blocking read from datain state machine   
-            TraceLine_next.data1 = rx_data1;
-        
-            pio_sm_put(pio0_pio, debugout_sm, DBG_OUT6);
-
-            
-            // we now have D31..D0 in rx_data1
-            // this is only D31..00. If more data bits are needed wait for the rest.
-            switch (rx_inst) {
-                case inst_WROM :                // WROM instruction
-
-                    // TraceLine.xq_data1 = rx_data1;
-                    // TraceLine.xq_instr = rx_inst;    
-
-                    // only for debug on the DevBoard!
-                    // pio_sm_exec(pio1_pio, irout_sm, pio_encode_set(pio_x, 0) | pio_encode_sideset(1, 0));
-                    // pio_sm_exec(pio1_pio, irout_sm, pio_encode_jmp(irout_offset + hp41_pio_irout_offset_hilo_loop) | pio_encode_sideset(1, 0));
-
-                    rx_inst_t = rx_inst;                    
-                    wrom_addr = (rx_data1 & 0x0FFFF000) >> 12;   // isolate the WROM address from DATA
-                    wrom_data = rx_data1 & 0x03FF;               // isolate WROM data from DATA 
-                       
-                    // find out the bank enabled for the page, as this is needed for the write
-                    wrom_page = (wrom_addr & 0xF000) >> 12;   
-                    wrom_bank = active_bank[wrom_page];          // this is the currently enabled bank for the page
-                        
-                    // write the data to the Page
-                    // TULIP_Pages.writeword(wrom_addr, wrom_bank, wrom_data);     
-
-                    // check if the Page is write protected
-                    if ((TULIP_Pages.Pages[wrom_page].m_banks[1].b_img_flags & BANK_WRITEABLE) == BANK_WRITEABLE) {
-                        // page is writeable, so we can write the data
-                        // write prtection is valid for ALL banks in a Page
-                        TULIP_Pages.writeword(wrom_addr, wrom_bank, wrom_data);    // for testing only bank 1 supported
-                    }
-                    break;  // end of case for WROM instruction
-
-                case inst_HEPWPTOG:               // WPTOG instruction, toggle write protect bit for the page, must wait for DATA[2..0] to become available
-                    // TraceLine.xq_data1 = rx_data1;
-                    // TraceLine.xq_instr = rx_inst;
-                    rx_inst_t = rx_inst;
-                    wptog_page = (rx_data1 & 0x00F);   // isolate the page number from C[0], bank is always 1
-
-                    // toggle the write protect bit for the page
-
-                    // only HEPAX RAM supports WPTOG
-                    if (TULIP_Pages.isEnabled(wptog_page, 1) && (TULIP_Pages.Pages[wptog_page].m_banks[1].b_img_flags & PAGE_HEPRAM)) {
-                        // page is enabled, so we can toggle the write protect bit
-                        if ((TULIP_Pages.Pages[wptog_page].m_banks[1].b_img_flags & BANK_WRITEABLE) == BANK_WRITEABLE) {
-                            // currently write enabled, so clear the bit to enable write protection
-                            TULIP_Pages.Pages[wptog_page].m_banks[1].b_img_flags &= ~BANK_WRITEABLE;
-                        }
-                        else {
-                            // currently write protected, so set the bit to disable write protection
-                            TULIP_Pages.Pages[wptog_page].m_banks[1].b_img_flags |= BANK_WRITEABLE;
-                        }
-                    }
-                    break;  // end of case for WPTOG instruction
+                // Bankswitch instructions are:
+                // ENBANK1      0x100   0b0001.0000.0000.0000
+                // ENBANK2      0x180   0b0001.1000.0000.0000
+                // ENBANK3      0x140   0b0001.0100.0000.0000
+                // ENBANK4      0x1C0   0b0001.1100.0000.0000
 
                 
-                case SELP9_PRINTC:              // 0x007, send byte on C[0..1] to the printbuffer, no SYNC bit!
-                    // if ((SLCT_PRPH == 9) && HP82143A_active) { 
-                    if ((SLCT_PRPH == 9) && globsetting.get(HP82143A_enabled)) {     
-                        // send C[0..1] to the printbuffer
-                        // can be handled only after C is available
-                        rx_inst_t = rx_inst; 
-                        ptr_data = rx_data1 & 0xFF;
-                        // TraceLine.xq_data1 = ptr_data;
-                        SLCT_PRPH = -1;          // return control back to the NUT after this instruction
-                        // handle printer emulation for control codes
-                        // note that the control codes immediately below are handled by the printer simulator and ignored here
-                        //      0xA0..0xB7: skip 0..23 characters, done by printer simulator
-                        //      0xB8..0xBF: skip 0..7 colum sin SCO mode, done by printer simulator
-                        switch (ptr_data) {
-                            // all characters are sent to the printbuffer anyway
-                            // some have a special meaning and must be handled here to set the printer status bits
-                            case 0xE0:                      // EOLL, left justified EOL
-                                                            // if in graphics mode, terminate SCO
-                                                            // set EOL status bit
-                                                            // clear TEO status bit
-                                        SELP9_status = SELP9_status & (~prt_SCO_mask);      // clear SCO bit
-                                        SELP9_status = SELP9_status & (~prt_TEO_mask);      // clear TEO bit
-                                        SELP9_status = SELP9_status | prt_EOL_mask;         // set EOL bit
-                                        break;
+                switch (rx_inst) {
+                    case inst_ENBANK1:     
+                        banktoswitch = 1;
+                        break;
+                    case inst_ENBANK2:
+                        banktoswitch = 2;
+                        break;
+                    case inst_ENBANK3:
+                        banktoswitch = 3;
+                        break;
+                    case inst_ENBANK4:
+                        banktoswitch = 4;
+                        break;                  
+                    default:
+                        banktoswitch = 0;       // if there was no ENBANKx instruction, do nothing
+                        break;
+                }
 
-                            case 0xE8:                      // EOLR, right justified EOL
-                                                            // if in graphics mode, terminate SCO
-                                                            // set EOL status bit
-                                                            // set TEO status bit
-                                        SELP9_status = SELP9_status & (~prt_SCO_mask);      // clear SCO bit
-                                        SELP9_status = SELP9_status | prt_TEO_mask;         // set TEO bit
-                                        SELP9_status = SELP9_status | prt_EOL_mask;         // set EOL bit
-                                        break;
-                            case 0xD0 ... 0xD7:             // set/clear DW, CO and LC mode (ptr_data bits 2, 1, 0 respectively)
-                                                            // DW, CO and LC bits are bit 7, 6 and 5
-                                        SELP9_status = SELP9_status & ~prt_DWM_mask & ~prt_SCO_mask & ~prt_LCA_mask;     // clear out the relevant bits
-                                        SELP9_status = SELP9_status | ((ptr_data & 0x07) << 5);                         // and set according to lsb's of received char
-                                        break;
-                            case 0xFE:                      // clear local paper Advance Ingnore
-                                        LocalAdvIgnore = false;
-                                        break;
-                            case 0xFF:                      // set local Paper Advance Ignore
-                                        LocalAdvIgnore = true;
-                                        break;
-                            default:
-                                        break;                        
-                        }
-                        // to be tested: P_BUSY status change on printbuffer full
-                        if (queue_is_full(&PrintBuffer)) {
-                            SELP9_status_BUSY = true;
-                        }
-                        else
-                        {
-                            // send char to be printed to core0, non-blocking!
-                            // queue should not be full here, just in case
-                            SELP9_status_BUSY = false;
-                            queue_try_add(&PrintBuffer, &ptr_data);    
-                        }
+                if (banktoswitch != 0) {
+                    rx_inst_t = rx_inst;
+                    // only if there is an ENBANKx instruction
+                    if (rom_pg == 3) {
+                        // HP41CX, ENBANK in Page 3 actually switched Page 5 active bank
+                        active_bank[5] = banktoswitch;
                     }
-                    break;  // end of case for SELP9_PRINTC
-
-                case SELP9_RTNCPU:              // 0x005, return control to the HP41 CPU, ends SELP mode, no SYNC bit!
-                                                // does not need any data
-                                                // TODO: any word with the lsb set should return control to the NUT
-                    // TraceLine.xq_instr = rx_inst;    
-                    rx_inst_t = rx_inst; 
-                    // if ((SLCT_PRPH == 9) && HP82143A_active) { 
-                    if ((SLCT_PRPH == 9) && globsetting.get(HP82143A_enabled)) {  
-                        // return control to the NUT
-                        SLCT_PRPH = -1;          // return control back to the NUT                        
-                    }
-                    break;
-
-                case inst_RAMSLCT:              // RAMSLCT, must wait for DATA[2..0] to become available
-                    // TraceLine.xq_instr = rx_inst;    
-                    rx_inst_t = rx_inst; 
-                    ramselected = rx_data1 & 0x03FF;
-                    prphselected = 0;           // deselect any peripheral when RAMSLCT appears
-                    TraceLine.prphslct = 0;      // and clear the peripheral selection in the TraceLine for easier tracing
-                    TraceLine_next.prphslct = 0;      // and clear the peripheral selection in the TraceLine for easier tracing
-                    fram_offset = exist_usermem(ramselected);   // check if the selected register has a valid address in FRAM
-                    
-                    if (fram_offset != 0) {
-                        // we have a valid existing register address
-                        // now read the regsiter from FRAM into cache
-                        ourselected = ramselected;
-                        fram_read(SPI_PORT_FRAM, PIN_SPI0_CS, fram_offset, (uint8_t*)&usermemCache, 8);
-
-                        // read the whole cache line of 16 registers (16*8 bytes = 128 bytes) into the cache
-                        // this is currentluy just for checking the timing of the FRAM access
-                        // umem_cache_slct = ramselected & 0xFFF0;         // aligned on 16-register boundary
-                        // fram_read(SPI_PORT_FRAM, PIN_SPI0_CS, fram_offset & 0xFFFFFFF0, (uint8_t*)&umem_cache, 128);   
+                    else if ((rom_pg >= 8)) {
+                        // switching for Port 8/9, A/B, C/D and E/F odd and even Pages
+                        // also enables bank switching for any other page
+                        active_bank[rom_pg & 0xFFFE]     = banktoswitch;
+                        active_bank[(rom_pg & 0xFFFE) + 1] = banktoswitch;
                     }
                     else {
-                        // not an existing register or not our register selected
-                        ourselected = 0;
+                        // normal bankswitching for single page, mainly intended for Pages 4, 6, 7
+                        active_bank[rom_pg] = banktoswitch;
                     }
 
-                    if (ourselected) {
-                      TraceLine.ramslct = ramselected | 0x8000;    // mark in the TraceLine that this is our register, for easier tracing
-                      TraceLine_next.ramslct = ramselected | 0x8000;    // mark in the TraceLine that this is our register, for easier tracing
-                    } else {
-                      TraceLine.ramslct = ramselected;
-                      TraceLine_next.ramslct = ramselected;
+                    // the bankswitching is done, but a check needs to be done if this is sticky or not
+                    // if the page is not enabled then the bank is not sticky, so no need to
+                    if ((TULIP_Pages.Pages[rom_pg].m_bank & bank_sticky) && TULIP_Pages.isEnabled(rom_pg, 1)) {
+                        // set the active bank for both the odd and even pages
+                        Banks_dirty = true;          // mark the banks as dirty, so they need to be updated
+                        TULIP_Pages.Pages[(rom_pg & 0xFFFE)].m_bank     = bank_sticky + banktoswitch;     // set the new sticky bank for the even page
+                        TULIP_Pages.Pages[(rom_pg & 0xFFFE) + 1].m_bank = bank_sticky + banktoswitch;     // and for the odd page
                     }
-                    break;
+                }
 
-                case inst_PRPHSLCT:             // PRPHSLCT, select peripheral from DATA[2..0]
-                    rx_inst_t = rx_inst; 
-                    prphselected = (rx_data1 & 0x03FF);
-                    TraceLine.prphslct = prphselected;
-                    TraceLine_next.prphslct = prphselected;
-                    // should do a check if the selected peripheral is ours and active (plugged)
-                    // for now leave it, used only for the Wand
-                    break;
+                // we can now add the Bank information to the Traceline
+                enabled_bank = active_bank[rom_pg];          // this is the currently enabled bank for the page
 
-                case inst_WRITDATA:             // WRITDATA, must wait for DATA to be complete and then store
-                                                // in register pointed to by ramselected
-                    // TraceLine.xq_instr = rx_inst;    
-                    rx_inst_t = rx_inst; 
-                    if (ourselected > 0) {
-                        // usermemLo[ourselected - 0x200] = rx_data1;
-                        // usermemCacheLo = rx_data1;   // read from cache
-                        usermemCache[0] = rx_data1;   // read from cache
-                        // TraceLine.xq_data1 = rx_data1;
-                        write_pending = true;       // mark as pending to handle high bits when data arrives
+                pio_sm_put(pio0_pio, debugout_sm, DBG_OUT5);
+
+                // Read the ROM, embedded or from FLASH
+                isa_out_data = 0xffff;              // default if ROM is not enabled
+
+                page_addr = rom_addr & 0x0FFF;      // address within the page, right aligned
+
+                // must do an extra check here
+                // if the Page is not enabled and the Bank > 1 a check is needed if there is a Bank 1 plugged
+                if ((enabled_bank > 1) && !TULIP_Pages.isEnabled(rom_pg, enabled_bank) && TULIP_Pages.isEnabled(rom_pg, 1)) {
+                    // get the word from Bank 1
+                    // special case for the Advantage Module
+                    isa_out_data = TULIP_Pages.getword(rom_addr, 1);  // get the word from Bank 1
+                } else {            
+                    if (TULIP_Pages.isEnabled(rom_pg, enabled_bank)) {
+                        // check if the page is enabled, if not then return empty data
+                        // this is for the TULIP pages, which are not always enabled
+
+                        // check if the polling entries are addressed and if polling is disabled
+                        if ( !((page_addr >= 0x0FF4) && (page_addr <= 0x0FFA) && (TULIP_Pages.getflags(rom_pg,enabled_bank) & PAGE_POLLING))) {
+                            // polling entries, but polling is disabled, so return empty data
+                            isa_out_data = TULIP_Pages.getword(rom_addr, enabled_bank);  // get the word from Bank 1
+                        }              
                     }
-                    break;
-                                                                      
-                default:
-                    // TraceLine.xq_instr = 0;
-                    // TraceLine.xq_data = 0;
+                }
 
-                    // catch the HP-IL=C(0..7) instructions, copy C[0..1] to the HP-IL register
-                    // instructions 0x200..0x3C0, bit pattern: 0b1nnn000000, with SYNC bit set: 0b111nnn000000 0xE00
+                if (isa_out_data != 0xFFFF) {
+                    // not an empty page so return valid data
+                    // otherwise nothing will be returned
 
-                    // TODO: check for illegal printer instructions ??
+                    // we must force the state machine to jump to the offset of the isa instruction out
+                    // normally it is stalled waiting for data right before sending the carry out at D0_TIME
+                    // this is for faster handling of the carry as we have only 2 clock cycles for that
+                    // pio_encode_sideset(1, 1), to also use the sideset here (1 sideset bit, value 1), otherwise ISA_OE wil be forced low
+                    // to be OR'ed with the encoded jump instruction
+                    pio_sm_exec(pio1_pio, isaout_sm, pio_encode_jmp(isaout_offset + hp41_pio_isaout_offset_isa_inst_out) | pio_encode_sideset(1, 0)); 
 
-                    // if (SLCT_PRPH == 9) {
-                        // if the printer was selected and we get here this was an illegal printer instruction
-                        // return control to the NUT to handle it and prevent getting stuck in the printer emulation
-                    //     SLCT_PRPH = -1;   
-                    //     break;
-                    // }
-                    
-                    // if (HP82160A_active && ((rx_inst & 0xE3F) == 0xE00))
-                    if (globsetting.get(HP82160A_enabled) && ((rx_inst & 0xE3F) == 0xE00)) {
-                        // instruction to write C[0..1] to the selected IL register
-                        // HPIL=C(0..7) instructions, bit pattern: 0b1nnn000000, with SYNC bit set: 0b111nnn000000 0xE00
-                        rx_inst_t = rx_inst; 
-                        IL_reg = (rx_inst & 0x1C0) >> 6;            // mask register and bring in position
-                        HPIL_writereg(IL_reg, rx_data1 & 0xFF);     // takes care of sending if needed
-                    }
-                    break;
-            } // switch (rx_inst) for handling instructions with DATA
+                    // now ready to put the instruction in the TX FIFO, the rest is done by the PIO state machine
+                    // the state machine will send out the ISA instruction at the right time, no need to worry about that here
+                    // just make sure that this is done before the start of SYNC_TIME
+                    // this is blocking, but the FIFO should  always be empty
+                    pio_sm_put_blocking(pio1_pio, isaout_sm, isa_out_data); 
+                }
 
-            // ALL possible instructions are now handled so we know if teh current instruction was handled by the TULIP
-            // complete the traceline with the info if the instruction was handled by the TULIP or not, for easier tracing
+                pio_sm_put(pio0_pio, debugout_sm, DBG_OUT6);
 
-            // Mask the traceline for the support bits
-            TraceLine.data2 &= 0x80FFFFFF;
+                // =================================================================================
+                // T32   T32   T32   T32   T32   T32   T32   T32   T32   T32   T32   T32   T32   T32
+                // handling of ISA address now complete
+                // next up is capture the first part of DATA, D31..D0
 
-            // and get the extra status bits
-            // bit 30: instruction decoded by TULIP
-            // bit 31: driven by TULIP 
-            if (rx_inst_t !=0) {
-                TraceLine.data2 |= 0x40000000;
-                rx_inst_t = 0;
-            }
-
-            // package for the TraceLine is now complete, send it to the TraceBuffer
-            // this is non-blocking to prevent going out of SYNC on a full trace bufer
-            if (trace_enabled) {
-                traceoverflow = queue_try_add(&TraceBuffer, &TraceLine);                    // add to internal trace buffer for handling by core0
-                // traceoverflow = 0 (false) if the element was not added, this is an overflow
-                // to be added to the next succesfull trace
-            }
-
-            // copy the contents of TraceLine_next to TraceLine for the next cycle, and clear the next line
-            TraceLine = TraceLine_next;
-            TraceLine_next.frame_out = 0xFFFF;               // default if no frame is sent
-
+                rx_data1 = pio_sm_get_blocking(pio0_pio, datain_sm);                 // blocking read from datain state machine   
+                TraceLine_next.data1 = rx_data1;
             
-            for (i = 0; i < 9; i++){
-                TraceLine.HPILregs[i] = HPIL_REG[i];
-            }
-           
-            pio_sm_put(pio0_pio, debugout_sm, DBG_OUT7);
+                pio_sm_put(pio0_pio, debugout_sm, DBG_OUT7);
 
-            // end of handling instructions when PWO is high, HP41 is still running
+                
+                // we now have D31..D0 in rx_data1
+                // this is only D31..00. If more data bits are needed wait for the rest.
+                switch (rx_inst) {
+                    case inst_WROM :                // WROM instruction
+
+                        // TraceLine.xq_data1 = rx_data1;
+                        // TraceLine.xq_instr = rx_inst;    
+
+                        // only for debug on the DevBoard!
+                        // pio_sm_exec(pio1_pio, irout_sm, pio_encode_set(pio_x, 0) | pio_encode_sideset(1, 0));
+                        // pio_sm_exec(pio1_pio, irout_sm, pio_encode_jmp(irout_offset + hp41_pio_irout_offset_hilo_loop) | pio_encode_sideset(1, 0));
+
+                        rx_inst_t = rx_inst;                    
+                        wrom_addr = (rx_data1 & 0x0FFFF000) >> 12;   // isolate the WROM address from DATA
+                        wrom_data = rx_data1 & 0x03FF;               // isolate WROM data from DATA 
+                        
+                        // find out the bank enabled for the page, as this is needed for the write
+                        wrom_page = (wrom_addr & 0xF000) >> 12;   
+                        wrom_bank = active_bank[wrom_page];          // this is the currently enabled bank for the page
+                            
+                        // write the data to the Page
+                        // TULIP_Pages.writeword(wrom_addr, wrom_bank, wrom_data);     
+
+                        // check if the Page is write protected
+                        if ((TULIP_Pages.Pages[wrom_page].m_banks[1].b_img_flags & BANK_WRITEABLE) == BANK_WRITEABLE) {
+                            // page is writeable, so we can write the data
+                            // write prtection is valid for ALL banks in a Page
+                            TULIP_Pages.writeword(wrom_addr, wrom_bank, wrom_data);    // for testing only bank 1 supported
+                        }
+                        break;  // end of case for WROM instruction
+
+                    case inst_HEPWPTOG:               // WPTOG instruction, toggle write protect bit for the page, must wait for DATA[2..0] to become available
+                        // TraceLine.xq_data1 = rx_data1;
+                        // TraceLine.xq_instr = rx_inst;
+                        rx_inst_t = rx_inst;
+                        wptog_page = (rx_data1 & 0x00F);   // isolate the page number from C[0], bank is always 1
+
+                        // toggle the write protect bit for the page
+
+                        // only HEPAX RAM supports WPTOG
+                        if (TULIP_Pages.isEnabled(wptog_page, 1) && (TULIP_Pages.Pages[wptog_page].m_banks[1].b_img_flags & PAGE_HEPRAM)) {
+                            // page is enabled, so we can toggle the write protect bit
+                            if ((TULIP_Pages.Pages[wptog_page].m_banks[1].b_img_flags & BANK_WRITEABLE) == BANK_WRITEABLE) {
+                                // currently write enabled, so clear the bit to enable write protection
+                                TULIP_Pages.Pages[wptog_page].m_banks[1].b_img_flags &= ~BANK_WRITEABLE;
+                            }
+                            else {
+                                // currently write protected, so set the bit to disable write protection
+                                TULIP_Pages.Pages[wptog_page].m_banks[1].b_img_flags |= BANK_WRITEABLE;
+                            }
+                        }
+                        break;  // end of case for WPTOG instruction
+
+                
+                    case SELP9_PRINTC:              // 0x007, send byte on C[0..1] to the printbuffer, no SYNC bit!
+                        // if ((SLCT_PRPH == 9) && HP82143A_active) { 
+                        if ((SLCT_PRPH == 9) && globsetting.get(HP82143A_enabled)) {     
+                            // send C[0..1] to the printbuffer
+                            // can be handled only after C is available
+                            rx_inst_t = rx_inst; 
+                            ptr_data = rx_data1 & 0xFF;
+                            // TraceLine.xq_data1 = ptr_data;
+                            SLCT_PRPH = -1;          // return control back to the NUT after this instruction
+                            // handle printer emulation for control codes
+                            // note that the control codes immediately below are handled by the printer simulator and ignored here
+                            //      0xA0..0xB7: skip 0..23 characters, done by printer simulator
+                            //      0xB8..0xBF: skip 0..7 colum sin SCO mode, done by printer simulator
+                            switch (ptr_data) {
+                                // all characters are sent to the printbuffer anyway
+                                // some have a special meaning and must be handled here to set the printer status bits
+                                case 0xE0:                      // EOLL, left justified EOL
+                                                                // if in graphics mode, terminate SCO
+                                                                // set EOL status bit
+                                                                // clear TEO status bit
+                                            SELP9_status = SELP9_status & (~prt_SCO_mask);      // clear SCO bit
+                                            SELP9_status = SELP9_status & (~prt_TEO_mask);      // clear TEO bit
+                                            SELP9_status = SELP9_status | prt_EOL_mask;         // set EOL bit
+                                            break;
+
+                                case 0xE8:                      // EOLR, right justified EOL
+                                                                // if in graphics mode, terminate SCO
+                                                                // set EOL status bit
+                                                                // set TEO status bit
+                                            SELP9_status = SELP9_status & (~prt_SCO_mask);      // clear SCO bit
+                                            SELP9_status = SELP9_status | prt_TEO_mask;         // set TEO bit
+                                            SELP9_status = SELP9_status | prt_EOL_mask;         // set EOL bit
+                                            break;
+                                case 0xD0 ... 0xD7:             // set/clear DW, CO and LC mode (ptr_data bits 2, 1, 0 respectively)
+                                                                // DW, CO and LC bits are bit 7, 6 and 5
+                                            SELP9_status = SELP9_status & ~prt_DWM_mask & ~prt_SCO_mask & ~prt_LCA_mask;    // clear out the relevant bits
+                                            SELP9_status = SELP9_status | ((ptr_data & 0x07) << 5);                         // and set according to lsb's of received char
+                                            break;
+                                case 0xFE:                      // clear local paper Advance Ingnore
+                                            LocalAdvIgnore = false;
+                                            break;
+                                case 0xFF:                      // set local Paper Advance Ignore
+                                            LocalAdvIgnore = true;
+                                            break;
+                                default:
+                                            break;                        
+                            }
+                            // to be tested: P_BUSY status change on printbuffer full
+                            if (queue_is_full(&PrintBuffer)) {
+                                SELP9_status_BUSY = true;
+                            }
+                            else
+                            {
+                                // send char to be printed to core0, non-blocking!
+                                // queue should not be full here, just in case
+                                SELP9_status_BUSY = false;
+                                queue_try_add(&PrintBuffer, &ptr_data);    
+                            }
+                        }
+                        break;  // end of case for SELP9_PRINTC
+
+                    case SELP9_RTNCPU:              // 0x005, return control to the HP41 CPU, ends SELP mode, no SYNC bit!
+                                                    // does not need any data
+                                                    // TODO: any word with the lsb set should return control to the NUT
+                        // TraceLine.xq_instr = rx_inst;    
+                        rx_inst_t = rx_inst; 
+                        // if ((SLCT_PRPH == 9) && HP82143A_active) { 
+                        if ((SLCT_PRPH == 9) && globsetting.get(HP82143A_enabled)) {  
+                            // return control to the NUT
+                            SLCT_PRPH = -1;          // return control back to the NUT                        
+                        }
+                        break;
+
+                    case inst_RAMSLCT:              // RAMSLCT, must wait for DATA[2..0] to become available
+                        // TraceLine.xq_instr = rx_inst;    
+                        rx_inst_t = rx_inst; 
+                        ramselected = rx_data1 & 0x03FF;
+                        prphselected = 0;           // deselect any peripheral when RAMSLCT appears
+                        TraceLine.prphslct = 0;      // and clear the peripheral selection in the TraceLine for easier tracing
+                        TraceLine_next.prphslct = 0;      // and clear the peripheral selection in the TraceLine for easier tracing
+                        fram_offset = exist_usermem(ramselected);   // check if the selected register has a valid address in FRAM
+                        
+                        if (fram_offset != 0) {
+                            // we have a valid existing register address
+                            // now read the regsiter from FRAM into cache
+                            ourselected = ramselected;
+                            fram_read(SPI_PORT_FRAM, PIN_SPI0_CS, fram_offset, (uint8_t*)&usermemCache, 8);
+
+                            // read the whole cache line of 16 registers (16*8 bytes = 128 bytes) into the cache
+                            // this is currentluy just for checking the timing of the FRAM access
+                            // umem_cache_slct = ramselected & 0xFFF0;         // aligned on 16-register boundary
+                            // fram_read(SPI_PORT_FRAM, PIN_SPI0_CS, fram_offset & 0xFFFFFFF0, (uint8_t*)&umem_cache, 128);   
+                        }
+                        else {
+                            // not an existing register or not our register selected
+                            ourselected = 0;
+                        }
+
+                        if (ourselected) {
+                        TraceLine.ramslct = ramselected | 0x8000;    // mark in the TraceLine that this is our register, for easier tracing
+                        TraceLine_next.ramslct = ramselected | 0x8000;    // mark in the TraceLine that this is our register, for easier tracing
+                        } else {
+                        TraceLine.ramslct = ramselected;
+                        TraceLine_next.ramslct = ramselected;
+                        }
+                        break;
+
+                    case inst_PRPHSLCT:             // PRPHSLCT, select peripheral from DATA[2..0]
+                        rx_inst_t = rx_inst; 
+                        prphselected = (rx_data1 & 0x03FF);
+                        TraceLine.prphslct = prphselected;
+                        TraceLine_next.prphslct = prphselected;
+                        // should do a check if the selected peripheral is ours and active (plugged)
+                        // for now leave it, used only for the Wand
+                        break;
+
+                    case inst_WRITDATA:             // WRITDATA, must wait for DATA to be complete and then store
+                                                    // in register pointed to by ramselected
+                        // TraceLine.xq_instr = rx_inst;    
+                        rx_inst_t = rx_inst; 
+                        if (ourselected > 0) {
+                            // usermemLo[ourselected - 0x200] = rx_data1;
+                            // usermemCacheLo = rx_data1;   // read from cache
+                            usermemCache[0] = rx_data1;   // read from cache
+                            // TraceLine.xq_data1 = rx_data1;
+                            write_pending = true;       // mark as pending to handle high bits when data arrives
+                        }
+                        break;
+                                                                      
+                    default:
+                        // TraceLine.xq_instr = 0;
+                        // TraceLine.xq_data = 0;
+
+                        // catch the HP-IL=C(0..7) instructions, copy C[0..1] to the HP-IL register
+                        // instructions 0x200..0x3C0, bit pattern: 0b1nnn000000, with SYNC bit set: 0b111nnn000000 0xE00
+
+                        // TODO: check for illegal printer instructions ??
+
+                        // if (SLCT_PRPH == 9) {
+                            // if the printer was selected and we get here this was an illegal printer instruction
+                            // return control to the NUT to handle it and prevent getting stuck in the printer emulation
+                        //     SLCT_PRPH = -1;   
+                        //     break;
+                        // }
+                        
+                        // if (HP82160A_active && ((rx_inst & 0xE3F) == 0xE00))
+                        if (globsetting.get(HP82160A_enabled) && ((rx_inst & 0xE3F) == 0xE00)) {
+                            // instruction to write C[0..1] to the selected IL register
+                            // HPIL=C(0..7) instructions, bit pattern: 0b1nnn000000, with SYNC bit set: 0b111nnn000000 0xE00
+                            rx_inst_t = rx_inst; 
+                            IL_reg = (rx_inst & 0x1C0) >> 6;            // mask register and bring in position
+                            HPIL_writereg(IL_reg, rx_data1 & 0xFF);     // takes care of sending if needed
+                        }
+                        break;
+                } // end of switch (rx_inst) for handling instructions with DATA
+
+                // ALL possible instructions are now handled so we know if the current instruction was handled by the TULIP
+                // complete the traceline with the info if the instruction was handled by the TULIP or not, for easier tracing
+
+                // Mask the traceline for the support bits
+                TraceLine.data2 &= 0x80FFFFFF;
+
+                // and get the extra status bits
+                // bit 30: instruction decoded by TULIP
+                // bit 31: driven by TULIP 
+                if (rx_inst_t !=0) {
+                    TraceLine.data2 |= 0x40000000;
+                    rx_inst_t = 0;
+                }
+
+                // package for the TraceLine is now complete, send it to the TraceBuffer
+                // this is non-blocking to prevent going out of SYNC on a full trace bufer
+                if (trace_enabled) {
+                    traceoverflow = queue_try_add(&TraceBuffer, &TraceLine);                  
+                    // traceoverflow = 0 (false) if the element was not added, this is an overflow
+                }
+
+                // copy the contents of TraceLine_next to TraceLine for the next cycle, and clear the next line
+                TraceLine = TraceLine_next;
+                TraceLine_next.frame_out = 0xFFFF;               // default if no frame is sent
+                
+                for (i = 0; i < 9; i++){
+                    TraceLine.HPILregs[i] = HPIL_REG[i];
+                }
+            
+                pio_sm_put(pio0_pio, debugout_sm, DBG_OUT8);
+
+                // end of handling instructions when PWO is high, HP41 is still running
+            } 
 
         } else {
+            // we get here when PWO is low
             // PWO is low, so HP41 is now in deep or light sleep
             // try to empty the buffer but do not block
-
-            // also empty datain FIFO, best to reset state machine to also empty ISR
-            
+            // also empty datain FIFO, best to reset state machine to also empty ISR            
             if (!pio_sm_is_rx_fifo_empty(pio0_pio, sync_sm)) {           
                 // read data if RX FIFO is not empty
-                rx_addr = pio_sm_get_blocking(pio0_pio, sync_sm);
+                // rx_addr = pio_sm_get_blocking(pio0_pio, sync_sm);
+                rx_addr = pio_sm_get(pio0_pio, sync_sm);
             } else {
                 rx_addr = 0;
             }
@@ -1959,8 +2242,9 @@ void __not_in_flash_func(core1_pio)()
             // in any case, update the Trace buffer with whatever we have
             queue_try_add(&TraceBuffer, &TraceLine);                    // add to internal trace buffer for handling by core0   
 
-            pio_sm_put(pio0_pio, debugout_sm, DBG_OUT7);
-        }        
+        }   // end of loop waiting for data     
+
+        // pio_sm_put(pio0_pio, debugout_sm, DBG_OUT8);
 
     }   // end of core 1 while (1) loop
 }                      

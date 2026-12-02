@@ -154,7 +154,7 @@ const char* __in_flash("flash_constants")glob_set_[] = {
     "Printer port delay (0.1 secs)",            // 81   for IR printing/ delay in HP82143 printing
     "Printer Paper loaded",                     // 82   is paper loaded
     "Printer Power on",                         // 83   printer power
-    "Printer serial output",                    // 84   use serial printer output for output in terminal emulator
+    "Printer Emulation Mode",                   // 84   use serial printer output for output in terminal emulator
 
     "Printer Output Mode",                      // 85
     "",                                         // 86
@@ -169,15 +169,19 @@ const char* __in_flash("flash_constants")glob_set_[] = {
                                                 //      used to set the defaults the first time
     "Global set active number",                 // 93   to keep track of active set of GSettings   
 
-    "",                                         // 94
-    "",                                         // 95
-    "",                                         // 96
-    "",                                         // 97
-    "",                                         // 98
+    "Default ROM Map",                          // 94
+    "Module Map offset",                        // 95
+    "Tracer offset",                            // 96
+    "UserMem offset",                           // 97
+    "XMEM offset",                              // 98
 
     "Debug Level",                              // 99   to identify the last item
-    "",                                         // 100  guard
+    "Power Down delay",                         // 100  Power Down delay to DORMANT
+    "Maximum LED brightness",                   // 101  maximum LED brightness
+    "Last Item used"                            // 102  Last item used
 };
+
+int glob_set_count = 103;  // total number of global settings items
 
 // Global settings strings for human readable settings
 const char* __in_flash("flash_constants")gpio_names_[] = {
@@ -205,14 +209,14 @@ const char* __in_flash("flash_constants")gpio_names_[] = {
     "HP41 DATA",                  //  GPIO 16  // HP41 DATA
     "HP41 PWO",                   //  GPIO 17  // HP41 PWO
     "HP41 ISA OUT",               //  GPIO 18  // HP41 ISA OUT
-    "HP41 ISA OE",                //  GPIO 19  // HP41 ISA OE
+    "HP41 ISA OE",                //  GPIO 19  // HP41 ISA OE 
     "HP41 DATA OUT",              //  GPIO 20  // HP41 DATA OUT
     "HP41 DATA OE",               //  GPIO 21  // HP41 DATA OE
     "HP41 FI OE",                 //  GPIO 22  // HP41 FI OE
     #if (TULIP_HARDWARE == T_DEVBOARD)
       "not used",                   //  GPIO 23  // not used
     #elif (TULIP_HARDWARE == T_MODULE)
-      "SPARE1",                     //  GPIO 23  // Onboard LED pin number
+      "SPARE1",                     //  GPIO 23  // SPARE1 output
     #endif
     "VBUS present",               //  GPIO 24  // VBUS pin number
     "Onboard LED",                //  GPIO 25  // Onboard LED pin number
@@ -763,17 +767,21 @@ void uif_status()
       cli_printf("*  *** DEBUG build, not for production use! ***");
     }
 
-    char ser_string[32] = {0}; // buffer for serial string
-    if (otp_read_serial(ser_string)) {
-      // reading OK, check if strin is empty
-      if (strlen(ser_string) == 0) {
-        cli_printf("*  no serial string programmed");
-      } else {
-        // print the serial number
-        cli_printf("*  Hardware: %s", ser_string);
-      }
+    if (TULIP_HARDWARE == T_DEVBOARD) {
+      cli_printf("*  DevBoard, does not have a serial string");
     } else {
-      cli_printf("*  error reading serial string");
+      char ser_string[32] = {0}; // buffer for serial string
+      if (otp_read_serial(ser_string)) {
+        // reading OK, check if strin is empty
+        if (strlen(ser_string) == 0) {
+          cli_printf("*  no serial string programmed");
+        } else {
+          // print the serial number
+          cli_printf("*  Hardware: %s", ser_string);
+        }
+      } else {
+        cli_printf("*  error reading serial string");
+      }
     }
 
     // now read the owner string, if any
@@ -953,16 +961,25 @@ void uif_blink(int b)
 {
   if (b == 0) {
     // toggle the LED once, to show that the command was received
-    cli_printf("toggle LED status");
-    gpio_toggle(PICO_DEFAULT_LED_PIN);
+    cli_printf("turn LED off");
+    signalling_led_set_intensity(0); // turn LED on
     return;
   }
-  while ((b > 0) && (b < 10)) {
+  if (b == 1) {
+    // turn LED on with the current maximum brightness
+    cli_printf("  turning LED on with currentmaximum brightness");
+    signalling_led_set_intensity(max_led_brightness); // turn LED on
+    return;
+  }
+  while ((b > 1) && (b < 10)) {
     // blink the LED b times, just for testing and fun
     cli_printfn("%d ", b);
-    gpio_toggle(PICO_DEFAULT_LED_PIN);
+    // gpio_toggle(PICO_DEFAULT_LED_PIN);
+    signalling_led_set_intensity(max_led_brightness); // turn LED on
     sleep_ms(250);
-    gpio_toggle(PICO_DEFAULT_LED_PIN);
+    signalling_led_set_intensity(max_led_brightness/2); // turn LED on
+    sleep_ms(250);
+    signalling_led_set_intensity(0); // turn LED off
     sleep_ms(250);
     b--;
   }
@@ -1005,10 +1022,43 @@ void uif_configinit() {
 void uif_configlist() {
   // can only be done if PWO is low!
     if (uif_pwo_low()) {
-      for (int i = 0; i <= rommap + 1; i++) {
-        cli_printf("  item# %2d  value %04X - %s", i, globsetting.get(i), glob_set_[i]);
+      for (int i = 0; i < glob_set_count; i++) {
+        // only print non-empty items
+        if (glob_set_[i] == NULL) continue;
+        cli_printf("  item# %3d  value %04X - %s", i, globsetting.get(i), glob_set_[i]);
       }
     }
+}
+
+void uif_sleep(const char *str)
+{
+  // view/set the dormant delay
+  if (!uif_pwo_low()) return;
+
+  if (str == NULL) {
+    cli_printf("  RP2350 sleep delay: %d seconds", globsetting.get(powerdown_delay));
+  } else {
+    int delay = atoi(str);
+    globsetting.set(powerdown_delay, delay);
+    cli_printf("  RP2350 sleep delay set to %d seconds (0 means the TULIP will never go DORMANT)", delay);
+    globsetting.save();
+  }
+}
+
+void uif_led(const char *str)
+{
+  // show/program the maximum LED brightness
+  if (!uif_pwo_low()) return;
+
+  if (str == NULL) {
+    cli_printf("  maximum LED brightness: %d", globsetting.get(led_brightness));
+  } else {
+    int brightness = atoi(str);
+    globsetting.set(led_brightness, brightness);
+    cli_printf("  maximum LED brightness set to %d", brightness);
+    max_led_brightness = brightness;
+    globsetting.save();
+  }
 }
 
 void uif_owner(const char *str)
@@ -4239,6 +4289,8 @@ void uif_plug(int func, int Page, int Bank, const char *fname)          // plug 
                     cli_printf("  Error: unknown error %d", res);
                     break;
                 }
+                cli_printf("  MOD file loading failed, some of the Pages in the MOD file may be plugged and must be unplugged manually");
+                TULIP_Pages.retrieve();  // to restore the previous page setting
               } else {
                 // OK
                 cli_printf("  MOD file loaded successfully");
@@ -5611,7 +5663,7 @@ void uif_printer(int i) {
 
 
   if (!globsetting.get(HP82143A_enabled)) {
-    cli_printf("  HP82143A Printer not plugged, settings will not be active until the printer is plugged");
+    cli_printf("  HP82143A emulation not enabled, settings will not be active until enabled or printer ROM plugged");
   }
 
   switch (i) {
@@ -5636,7 +5688,6 @@ void uif_printer(int i) {
             }
 
             pr_mode = globsetting.get(PRT_mode);
-
             switch (pr_mode) {
               case 0:  cli_printf("          mode    : MAN"); break;
               case 1:  cli_printf("          mode    : NORM"); break;
@@ -5675,6 +5726,7 @@ void uif_printer(int i) {
             cli_printf("  printer power: %s", globsetting.get(PRT_power) ? "ON":"OFF");
             globsetting.save(); // save the settings in FRAM
             break;
+
     case printer_mode: // cycle printer mode between MAN, NORM and TRACE
             pr_mode = globsetting.get(PRT_mode);
             pr_mode = (pr_mode + 1) % 3; // cycle through the modes
@@ -5691,6 +5743,7 @@ void uif_printer(int i) {
             globsetting.set(PRT_mode, pr_mode);
             globsetting.save(); // save the settings in FRAM
             break;
+
     case printer_paper: // toggle the Out Of Paper status in the printer status word
             SELP9_status ^= prt_OOP_mask;   // XOR of Out Of Paper status bit
             if (globsetting.get(PRT_paper)) {
@@ -5701,10 +5754,11 @@ void uif_printer(int i) {
             cli_printf("  printer Out Of Paper status %s", SELP9_status & prt_OOP_mask ? "on":"off");
             globsetting.save(); // save the settings in FRAM
             break;
+
     case printer_print: // push the printer PRINT button, short push only, button status is reset after 1 read
             // this is printer status bit 13
             if (!globsetting.get(HP82143A_enabled)) {
-              cli_printf("  HP82143A ROM not plugged, function ignored");
+              cli_printf("  HP82143A emulation not enabled, function ignored");
               break;
             } 
             SELP9_status = SELP9_status | prt_PRT_mask;
@@ -5712,10 +5766,11 @@ void uif_printer(int i) {
             wakemeup_41();
             cli_printf("  printer PRINT key pushed");
             break;
+            
     case printer_adv: // push the printer ADV button, short push only, button status is reset after 1 read
             // this is printer status bit 12
             if (!globsetting.get(HP82143A_enabled)) {
-              cli_printf("  HP82143A ROM not plugged, function ignored");
+              cli_printf("  HP82143A emulation not enabled, function ignored");
               break;
             } 
             SELP9_status = SELP9_status | prt_ADV_mask;
@@ -6628,7 +6683,7 @@ void fr_init_filesystem()
 {
 
     // initialize the FRAM device by creating the FRAM file system  
-    cli_printf("  Initializing FRAM File System");
+    // cli_printf("  Initializing FRAM File System");
 
     // create the first files in FRAM:
     // - TULIP4041 FRAM HEADER          FRAM header
@@ -6741,7 +6796,7 @@ void fr_init_filesystem()
       cli_printf("    FRAM_XMEM2          0x%05X", FRAM_XMEM2_start);
     }
 
-    cli_printf("  FRAM File System initialized"); 
+    // cli_printf("  FRAM File System initialized"); 
 
 }
 

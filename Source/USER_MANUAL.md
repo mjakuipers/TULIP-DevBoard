@@ -1,6 +1,6 @@
 # TULIP4041 User Manual
 
-Version: 0.990 (software)
+Version: 1.000B (software)
 
 ## 1. Overview
 
@@ -52,6 +52,32 @@ Use the Console port for all commands in this manual.
 - HP82143A serial printer output supports both ASCII and UTF-8 symbol mapping.
 - System command supports runtime debug toggling with `system debug`.
 
+## 3.2 Power Management
+
+The TULIP4041 automatically adapts its power behavior to save energy:
+
+- The RP2350 CPU clock runs at 150 MHz while USB power is connected, and automatically switches to 75 MHz when powered only by the HP-41 (UART and SPI clocks are kept at the same effective speed across the switch).
+- While core1 is idle and PWO is low, it enters a lower-power wait state (`__wfi()`), which can save up to ~4 mA. It wakes immediately on the next PWO rising-edge interrupt.
+- When the calculator goes into DEEP SLEEP and no USB power (VBUS) is present, the TULIP itself enters the RP2350 SLEEP mode after a configurable timeout. It wakes up automatically when PWO goes high again (the HP-41 is turned back on).
+- The sleep timeout is controlled with `system sleep [N]` (seconds, 0 = never sleep). This can only be viewed/changed while the HP-41 is OFF or in STANDBY (PWO low).
+- At startup, the signalling (blue) LED blinks once to indicate the TULIP is ready. Its maximum brightness is controlled with `system led [N]` (0..100) and can also only be changed while the HP-41 is OFF or in STANDBY. The `blink` command (see 6.12) uses this configured maximum brightness.
+
+## 3.3 What Is New In 1.000B
+
+- Signalling LED brightness can now be controlled (`system led [N]`), and `blink` uses the configured maximum brightness.
+- Added `system sleep [N]` to configure the TULIP low-power sleep timeout (RP2350 SLEEP mode) used while the HP-41 is in DEEP SLEEP and no USB power is present.
+- Reduced TULIP startup time; the signalling LED now blinks once at startup to indicate readiness.
+- When the MOD Loader fails partway through plugging a MOD file, the previous configuration is restored and pages from the file that were already plugged are removed again. A warning is shown so you can double check the `cat` listing.
+- The FatFS library was updated: SDSC cards (<4 GB) are supported again, and some high-speed SDHC/SDXC cards that previously failed are now supported.
+- Fixed MEMORY LOST incorrectly triggering a PWO event when using [BSP]-[ON] on halfnut machines.
+
+What's new in 0.991 and 0.992 (carried forward):
+
+- Wand emulation (`wand`/`w` commands) now always returns 8 bits of data; code relying on unused upper bits being zero may need adjustment (issue #25).
+- Fixed a freeze of the CLI and USB when using `printer irtest`.
+- Changed the order of the `printer status` listing for better readability.
+- Clarified the message shown when changing printer settings while printer emulation is not enabled.
+
 ## 4. First-Time Quick Start
 
 1. Connect TULIP4041 and the HP-41 hardware.
@@ -80,6 +106,7 @@ Read this section before normal use.
 - Do not enable emulated peripherals when the same physical module is present.
 - Do not erase UMEM or XMEM while those modules are in active use.
 - Use caution with BOOTSEL/REBOOT actions during active sessions.
+- `system sleep` and `system led` can only be read or changed while the HP-41 is OFF or in STANDBY (PWO low).
 
 ## 6. Core Command Groups
 
@@ -100,6 +127,8 @@ Read this section before normal use.
 - system configinit: reset configuration defaults
 - system debug: toggle runtime debug mode
 - system serial: read/program device serial number (Module build only)
+- system sleep [N]: view or set the TULIP low-power sleep timeout in seconds (0 = never); only applies when no USB power is present; requires the HP-41 to be OFF or in STANDBY (PWO low)
+- system led [N]: view or set the maximum signalling (blue) LED brightness, N=0..100; requires the HP-41 to be OFF or in STANDBY (PWO low)
 
 ### 6.2 SD Card and Files
 
@@ -202,6 +231,8 @@ Reserve pages to avoid conflicts with physical hardware or intended layout.
 - printer irtest
 - printer irtog
 
+Note: printer settings can be changed at any time, but they only take effect once HP82143A emulation is enabled or the printer ROM is plugged.
+
 ### 6.7 Tracer
 
 - tracer
@@ -303,6 +334,17 @@ Examples:
 - w "ENTER"
 - w 3.14159
 
+Note: Wand emulation always returns 8 bits of data per byte. Code that relies on unused upper bits being zero may need to mask the result explicitly.
+
+### 6.12 Diagnostics (LED Blink Test)
+
+- blink: blink the signalling LED 5 times (default)
+- blink <b>: blink the LED <b> times, b=2..9
+- blink 0: turn the LED off
+- blink 1: turn the LED on at the configured maximum brightness
+
+The LED brightness used by `blink` is the maximum brightness configured with `system led [N]` (see 6.1 and 3.2).
+
 ## 7. Typical Workflows
 
 ### 7.1 Add and Plug a ROM
@@ -350,7 +392,13 @@ Examples:
 - Confirm calculator is not in an active conflicting state.
 - Avoid page conflicts with physical modules.
 
-### 8.4 Tracer output missing
+### 8.4 MOD file import or plug fails partway
+
+- If the MOD Loader fails partway through plugging a MOD file, the previous configuration is automatically restored and any pages from the file that were already plugged are removed again.
+- A warning is shown when this happens; check the `cat` listing afterwards to confirm the layout matches what you expect.
+- Re-check the MOD file for errors (use `import <file> compare`) before plugging it again.
+
+### 8.5 Tracer output missing
 
 - Run tracer status.
 - Ensure tracer trace is enabled.
@@ -358,12 +406,13 @@ Examples:
 - If needed, allow all samples with `filter pass all`.
 - Confirm host app is connected to the Tracer/IL Scope port.
 
-### 8.5 SD card issues
+### 8.6 SD card issues
 
 - Run sdcard status.
 - Use sdcard mount.
 - Check card formatting and seating.
 - Prefer reliable card media and clean FAT/exFAT format.
+- SDSC cards (<4 GB) and most high-speed SDHC/SDXC cards are supported; if a specific card is not recognized, try re-formatting it or testing with another card.
 
 ## 9. Maintenance and Recovery
 

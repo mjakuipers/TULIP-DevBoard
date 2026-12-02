@@ -2,16 +2,38 @@ TULIP4041 RELEASE NOTES
 
 The TULIP4041 soft- and hardware is released under the MIT copyright license
 
+VERSION 1.000B, October 2026
+-   Switched to Pico SDK version 2.3.1
+-   Removed duplicate CLI message in fram INIT
+-   Changed the DBG_OUT defines to count more logical (1 to 8 instead of 0 to 7)
+-   Fixed an issue with MEMORY LOST triggering a PWO event when using [BSP]-[ON] on halfnut machines
+-   Signalling LED brightness can be controlled, created a class to control the signalling LED with PWM
+-   When the MOD Loader fails the previous configuration is restored, and pages from the file that were plugged before
+    the error should not be visible in the cat listing anymore. An extra warning is given to check this
+-   The FatFS library is changed (by Claude) such that SDSC card (<4 GB) are supported again and 
+    some high-speed SDCH and SDXC cards are now supported that were previously not working
+-   When core1 is idle while PWO is low it will go in a lower power mode with the __wfi() function, this can save up to 4 mA   
+    Wakeup is done with a doorbell interrupt from the PWO interrupt callback at the rising edge
+-   The TULIP is taken into the RP2350 SLEEP mode after N seconds after the calculator going into DEEP SLEEP mode
+    This only happens when no VBUS (USBpower) is present. The time-out can be set in the cli with the system dormant command
+-   reduced the TULIP startup time, signalling LED blinks once to indicate it is ready
+    The RP2350 wakes up when PWO goes high
+-   New/changed CLI commands:
+    system sleep [N]  sets the timeout to go in deepsleep in seconds
+    system led [N]    sets the maximum signalling (blue) led intensity
+    blink [b]         now uses the maximum brightness set, see help
+
 VERSION 0.992, September 2026
 -   Fixed issue that freezes the CLI and USB when using printer irtest
 -   Changed the order of the printer status listing for better readability
+-   Clarified message when changing printer settings while printer emulation is not enabled
 
 VERSION 0.991, September 2026
 -   Intermediate release for V1.1 hardware
 -   Switched to Pico SDK 2.3.0
 -   OTP programming string updated to V1.1 hardware
 -   Fixed an issue that prevented serial number OTP programming in cli-binding.c
--   Issue #25 fixed, Wand now returns only 8 bits. This might have confused code that relies on all unused bit to return 0
+-   Issue #25 fixed, Wand now returns only 8 bits. This might have confused code that relies on all unused bits to return 0
 
 VERSION 0.990
 -   Changed IR framing generation to a lookup table to reduce CPU load 
