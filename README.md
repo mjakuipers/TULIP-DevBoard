@@ -44,6 +44,7 @@ Firmware V1.000B is a BETA version, although it is well tested. It now enables a
     system sleep [N]  sets the timeout to go in deepsleep in seconds
     system led [N]    sets the maximum signalling (blue) led intensity
     blink [b]         now uses the maximum brightness set, see help
+    
 **IMPORTANT NOTE:**
 After upgrading to this firmware the default value for the sleep time-out and LED brightness will be set to 0. Please use the CLI
 to set to a desired value, the defaults are 10 seconds for the sleep time-out and 100 for the LED brightness.
