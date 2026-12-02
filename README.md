@@ -6,11 +6,12 @@ README for the TULIP4041 DevBoard and Module.
 
 A new batch of TULIP units is available, please contact me for an order form. The new batch of V1.1 hardware has a few minor changes that will be documented. It will run the same firmware as the V1.0 hardware. The schematics for the V1.1 hardware as produced and the new firmware are published.
 
-The firmware binaries are now in the Firmware directory, updated to 0.991. The firmware files are:
+The firmware binaries are now in the Firmware directory:
    - tulip4041_module.uf2      For the TULIP Module V1.0 **and** V1.1
    - tulip4041_devboard.uf2    For the TULIP DevBoard
 
 **IMPORTANT**: if you are upgrading from a firmware version _before_ 0.97 you will have to re-initialise FRAM due to the changes in the FRAM file system!
+**IMPORTANT**: when upgrading to V1.000b you must set the values for the sleep time-out and led brightness, otherwise these will be zero
 
 **DO NOT** mix up the firmware files for the Module or Devboard, some hardware I/O and memory sized are different. The previous firmware files are available as well in order to downgrade in case of issues. V1.1 hardware will run all firmware versions for the Module.
 
@@ -20,11 +21,32 @@ My favourite community for HP calculators is https://www.hpmuseum.org/forum/inde
 
 The files CHEAT_SHEET.md and USER_MANUAL.md are AI generated documents. I use VSCode with the Pico extension in combinations with GitHub CoPilot for coding the TULIP firmware in C/C++.
 
-**VERSION 0.992 Release Notes, September 2026**
--   Fixed issue #49 that freezes the CLI and USB when using printer irtest
--   Changed the order of the printer status listing for better readability
-This is an update mainly to facilitate production testing of the V1.1 hardware by fixing issue #49
- 
+Firmware V1.000B is a BETA version, although it is well tested. It now enables a low-power mode when the calculator is in deep sleep and the TULIP is not powered by USB. This is done by putting the RP2350 processor in sleep mode. This is currently the lowest possible power mode without getting into serious trouble when restarting the processor again. Keep in mind that the TULIP will still consume about 6-7 milliAmps from the calculators battery in this mode (down from 14 to 15 mA), and the advice to remove the TULIP when not in use for longer periods still stands. The TULIP will enter low power mode some seconds after the calculator goes in DEEP SLEEP, and this time can be set in the CLI with the system sleep [N] command, where N is the time (in seconds). When set to zero the TULIP will never go in sleep mode.
+
+**RELEASE NOTES VERSION 1.000B, December 2026**
+-   Switched to Pico SDK version 2.3.1
+-   Removed duplicate CLI message in fram INIT
+-   Changed the DBG_OUT defines to count more logical (1 to 8 instead of 0 to 7)
+-   Fixed an issue with MEMORY LOST triggering a PWO event when using [BSP]-[ON] on halfnut machines
+-   Signalling LED brightness can be controlled, created a class to control the signalling LED with PWM
+-   When the MOD Loader fails the previous configuration is restored, and pages from the file that were plugged before
+    the error should not be visible in the cat listing anymore. An extra warning is given to check this
+-   The FatFS library is changed (by Claude) such that SDSC card (<4 GB) are supported again and 
+    some high-speed SDCH and SDXC cards are now supported that were previously not working
+-   When core1 is idle while PWO is low it will go in a lower power mode with the __wfi() function, this can save up to 4 mA   
+    Wakeup is done with a doorbell interrupt from the PWO interrupt callback at the rising edge
+-   The TULIP is taken into the RP2350 SLEEP mode after N seconds after the calculator going into DEEP SLEEP mode
+    This only happens when no VBUS (USBpower) is present. The time-out can be set in the cli with the system dormant command.
+    The RP2350 wakes up when PWO goes high
+-   Reduced the TULIP startup time, signalling LED blinks once to indicate it is ready
+-   New/changed CLI commands:
+    system sleep [N]  sets the timeout to go in deepsleep in seconds
+    system led [N]    sets the maximum signalling (blue) led intensity
+    blink [b]         now uses the maximum brightness set, see help
+**IMPORTANT NOTE:**
+After upgrading to this firmware the default value for the sleep time-out and LED brightness will be set to 0. Please use the CLI
+to set to a desired value, the defaults are 10 seconds for the sleep time-out and 100 for the LED brightness.
+
 **Remember to unplug your embedded ROMs (HP-IL, ILPrinter, Printer) when doing a firmware upgrade (this is automatic from Firmware V0.95, but only when doing a system BOOTSEL, not by hardware enforced BOOTSEL mode)**
 
 **USE THE CORRECT .UF2 FIRMWARE FILE FOR THE DEVBOARD OR MODULE!**
@@ -102,6 +124,11 @@ User Karel designed a tray for the mainboard and a module-like housing for the c
 All files are open source. Use of the hardware and software AT YOUR OWN RISK, no warranty
 
 **Previous Firmware release notes**
+
+VERSION 0.992 Release Notes, September 2026
+-   Fixed issue #49 that freezes the CLI and USB when using printer irtest
+-   Changed the order of the printer status listing for better readability
+This is an update mainly to facilitate production testing of the V1.1 hardware by fixing issue #49
 
 VERSION 0.991, September 2026
 -   Intermediate release for V1.1 hardware
