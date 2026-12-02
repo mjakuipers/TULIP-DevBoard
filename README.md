@@ -11,6 +11,7 @@ The firmware binaries are now in the Firmware directory:
    - tulip4041_devboard.uf2    For the TULIP DevBoard
 
 **IMPORTANT**: if you are upgrading from a firmware version _before_ 0.97 you will have to re-initialise FRAM due to the changes in the FRAM file system!
+
 **IMPORTANT**: when upgrading to V1.000b you must set the values for the sleep time-out and led brightness, otherwise these will be zero
 
 **DO NOT** mix up the firmware files for the Module or Devboard, some hardware I/O and memory sized are different. The previous firmware files are available as well in order to downgrade in case of issues. V1.1 hardware will run all firmware versions for the Module.
