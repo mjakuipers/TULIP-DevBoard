@@ -1,6 +1,6 @@
 # TULIP4041 Cheat Sheet
 
-Version: 0.990 (software)
+Version: 1.000B (software)
 
 Fast command reference for normal daily use.
 
@@ -197,12 +197,27 @@ QROM/HEPRAM:
 - system owner
 - system debug
 - system serial
+- system sleep
+- system sleep 30
+- system led
+- system led 50
 - system configlist
 - system configinit
 - system REBOOT
 - system BOOTSEL
 
-## 12) RTC (Module Variant Only)
+Note: `system sleep` and `system led` can only be read/changed while the HP41 is OFF or in STANDBY (PWO low).
+
+## 12) Power and LED
+
+- system sleep [N]  view/set TULIP low-power sleep timeout in seconds (0 = never), only applies when no USB power is present
+- system led [N]    view/set maximum signalling (blue) LED brightness, N=0..100
+- blink             blink the LED 5 times (default)
+- blink 3           blink the LED 3 times (2..9 allowed)
+- blink 0           turn the LED off
+- blink 1           turn the LED on at the configured maximum brightness
+
+## 13) RTC (Module Variant Only)
 
 - rtc status
 - rtc get
@@ -211,7 +226,7 @@ QROM/HEPRAM:
 - rtc dump
 - rtc display
 
-## 13) Troubleshooting Quick Checks
+## 14) Troubleshooting Quick Checks
 
 No CLI response:
 
@@ -236,9 +251,10 @@ SD problems:
 - sdcard status
 - sdcard mount
 
-## 14) Safety Notes
+## 15) Safety Notes
 
 - Do not plug/unplug modules while HP-41 is actively running.
 - Do not run FLASH/FRAM low-level maintenance commands unless you are servicing/debugging.
 - Do not enable emulation for hardware that is physically present.
 - Do not run xmem ERASE or umem ERASE while those modules are in use.
+- system sleep / system led require the HP41 to be OFF or in STANDBY (PWO low); the TULIP only enters its own low-power SLEEP mode when no USB power is present.

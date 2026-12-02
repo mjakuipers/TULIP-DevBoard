@@ -1,0 +1,198 @@
+TULIP4041 RELEASE NOTES
+
+The TULIP4041 soft- and hardware is released under the MIT copyright license
+
+VERSION 1.000B, October 2026
+-   Switched to Pico SDK version 2.3.1
+-   Removed duplicate CLI message in fram INIT
+-   Changed the DBG_OUT defines to count more logical (1 to 8 instead of 0 to 7)
+-   Fixed an issue with MEMORY LOST triggering a PWO event when using [BSP]-[ON] on halfnut machines
+-   Signalling LED brightness can be controlled, created a class to control the signalling LED with PWM
+-   When the MOD Loader fails the previous configuration is restored, and pages from the file that were plugged before
+    the error should not be visible in the cat listing anymore. An extra warning is given to check this
+-   The FatFS library is changed (by Claude) such that SDSC card (<4 GB) are supported again and 
+    some high-speed SDCH and SDXC cards are now supported that were previously not working
+-   When core1 is idle while PWO is low it will go in a lower power mode with the __wfi() function, this can save up to 4 mA   
+    Wakeup is done with a doorbell interrupt from the PWO interrupt callback at the rising edge
+-   The TULIP is taken into the RP2350 SLEEP mode after N seconds after the calculator going into DEEP SLEEP mode
+    This only happens when no VBUS (USBpower) is present. The time-out can be set in the cli with the system dormant command
+-   reduced the TULIP startup time, signalling LED blinks once to indicate it is ready
+    The RP2350 wakes up when PWO goes high
+-   New/changed CLI commands:
+    system sleep [N]  sets the timeout to go in deepsleep in seconds
+    system led [N]    sets the maximum signalling (blue) led intensity
+    blink [b]         now uses the maximum brightness set, see help
+
+VERSION 0.992, September 2026
+-   Fixed issue that freezes the CLI and USB when using printer irtest
+-   Changed the order of the printer status listing for better readability
+-   Clarified message when changing printer settings while printer emulation is not enabled
+
+VERSION 0.991, September 2026
+-   Intermediate release for V1.1 hardware
+-   Switched to Pico SDK 2.3.0
+-   OTP programming string updated to V1.1 hardware
+-   Fixed an issue that prevented serial number OTP programming in cli-binding.c
+-   Issue #25 fixed, Wand now returns only 8 bits. This might have confused code that relies on all unused bits to return 0
+
+VERSION 0.990
+-   Changed IR framing generation to a lookup table to reduce CPU load 
+-   Added debug mode to the system command instead of the #ifdef DEBUG guards (only in userinterface.cpp)
+    to allow easier debugging by users if needed
+-   Modified serial port handling to reduce issues with Windows
+-   Printer mode now cycles trough the option MAN, NORM and TRACE
+-   Serial connection for printer port improved
+-   Implemented HP82143A serial printer emulation mode for pure ASCII and UTF-8
+-   Printer power and OOP status do not block IR output when powered only by the calculator (no USB)
+-   Added the filter command, including save and load
+-   Modified handling of the TraceLine in the core1 loop for more accurate information
+-   Modified handling of the HP-IL flags to output to FI
+-   Modified handling of TraceLine for HP-IL traffic
+-   Removed sysloop, sysrom and ilrom options from the tracer command, this can easily be handled with the filters
+-   Added sysloop option to the filter command
+-   Added a time tag for power mode events to the tracer
+-   ENBANK2 and ENBANK3 mnemonics corrected in the disassembler, these were swapped (but correct in the emulation)
+
+VERSION 0.98b, April 2026
+-   Restructured the ILScope tracer, now decoupled from the IL traffic with a queue
+-   While doing this found an ommision in the code which was probably responsible for issues with the serial ports
+    These should now be resolved
+
+VERSION 0.98, April 2026
+-   Added HP mnemonics, can select between no disassembly, JDA or HP mnemonics
+-   Re-arranged Traceline to include status (ISA, DATA, FI driven by TULIP), bank and decoded instruction
+-   Added current selected peripheral to the trace listing and a + to indicate signal driven by TULIP
+-   When sending carry only a C will appear in the tracer
+-   Dropped decoded instruction from the trace listing, added a + in the instruction column if decoded
+-   Re-coded Print_task for better performance and to prevent hold-up when printing to the IR LED
+    This was impacting the CLI and tracer
+-   Fixed issue with printer emulation causing reporting status bit for of PRINTER OFF 
+-   There was some stray development code 'hidden' in the Wand_task which caused interference when printing
+    This task was not used and is removed, and not called anymore from the main loop
+-   Added option for printer output: none, serial, IR or both
+
+VERSION 0.97b, April 2026
+-   Bug fix release
+-   Fixed the issue of showing deleted files in normal list mode
+-   Fixed the import and update functions for files in FRAM (FRAM)
+-   Added the possibility to interrupt mass import by pressing a key
+-   Used a packed struct for the traceline, saving bytes and freeing up memory
+
+VERSION 0.97 BETA, March 2026
+-   Changed handling of FI in the tracer. Instead of tracing the full FI line (64 bits) the flags
+    are now compressed in a single 16-bit word, reducing a traceline to 40 bytes instead of 44
+-   Added m_emu_flags to the CPage struct to assist in disabling emulation when unplugging a Page
+    (but not implemented yet)
+-   Removed the CPU temperature from the system overview, the value is inaccurate without calibration 
+-   Implemented User Memory (1..4 Memory Modules) and the umem command
+-   Re-implemented Extended Memory including the XFunctions Memory and the xmem command
+-   Added and asterisk to the tracer selected RAM register if it is inside the TULIP emulation
+-   Added the trace filter size to the system overview
+-   Adjusted the IR clock rate to the updated clock speed of 150MHz (IR clock was actually too fast)
+    irout state machine clock divider is now a parameter
+-   Adjusted the IR clock speed with the CPU clock speed change when removing USB power
+-   Implemented the FRAM file system
+-   Implemented QROM support and the qrom command
+-   Implemented HEPAX and HEPRAM support and the hepram command
+-   Implemented the export command to save files (MOD and ROM) from FRAM to the uSD card
+-   Added the cd command to change or show the current working directory on the uSD card
+-   CLI now supports ASCI characters >0x7F, useful when entering names in the Owner String
+    the terminal emulation must be set accordingly (usually to UTF-* support)
+-   Added HP41 cycle frequency from the last RUN state to the system output
+
+VERSION 0.96 BETA, December 2025
+-   Added rudimentary power management. The RP2350 CPU clock is now 150MHz when USB power is connected 
+    and switches to 75MHz when powered by the HP41. This reduces the TULIP power consumption from ~20mA to ~14mA
+    Switchover is fully automatic and keeps the UART and SPI clocks at the same speed
+    The TULIP will still be running at all times, further power management to be implemented
+    Modified the PIO state machines running at 12.5MHz to have a shorter delay to support 2* speedup calculators
+-   Peripheral clock speed is increased to 150 MHz, this allows the FRAM SPI speed to be increased to 40MHZ
+    This speed helps implementing handling of the READ instructions as 16 registers can now be cached with an HP41 SYNC-SYNC cycle
+-   Fixed an issue when plugging an embedded ROM fails to save the emulation status to FRAM
+-   Partial implemented the FRAM File System, this is not yet used
+-   Implemented Wand emulation and the commands wand and w, updated documentation
+    Wand emulation is enabled when plugging the Wand MOD file
+
+VERSION 0.95 BETA 3, November 2025
+-   Added Page 4 bankswitching to support Library4 in HP41C/CV/MAXX machines
+-   Reset into BOOTSELmode now unplugs all embedded modules since these are likley to move to other addresses
+-   Changed reading uSD card number of sectors, now with ioctl call to fix issue with exFAT on MacOS
+-   Fixed issue with enabling hpil emulation upon reboot/powercycle causing a real HP-IL module to malfunction
+-   Fixed unplug ALL command which did not clear reservations
+-   Fixed flash INIT command, would sometimes hang
+-   Fixed driving ISA to powerup the calculator
+-   Fixed tracer output which showed all instructions in column 7, it now correctly shows only TULIP decoded instructions
+
+VERSION 0.94 BETA 2, September 2025
+-   Fixed issue with non-working bank switching in Page 8
+
+VERSION 0.93 BETA 2, September 2025
+-   Fixed issue with reserving Page 5, 6, 7
+-   Increased GPIO drive strength for IR LED to 12 mA
+-   Added support for MOD file plugging
+-   Added import UPDATE and compare functions for mass update from a directory on the uSD card into FLASH
+-   Cosmetic changes to the cat listing
+
+VERSION 0.92 BETA 2, July 2025
+-   Fixed issue with autoplug
+-   Added command 'printer irtog' to toggle IR LED on or off constanty to facilitate current measurement
+-   Added command 'system gpio' to list all GPIO's
+-   Updated to Pico SDK V2.2.0
+
+VERSION 0.91 BETA 2, July 2025
+-   Various changes under the hood to prepare for MOD files and Tracer enhancements
+
+Functional changes:
+-   Support for Bank Switching and loading .ROM files in individual Banks
+-   Support for ZEPROM Sticky Bank Switching (use the CLI emulate command to enable)
+-   Flexible sizing of Trace Buffer (change requires restart)
+-   A ROM can now be plugged with a Page nmber. This works only for Bank 1
+    and the first available Page is used
+-   The reserve command is added to reserve a Page for a physical Module
+    Plugging without a Page number respects this reservation
+
+VERSION 0.9 BETA 1, June 2025
+-   Public beta, second version for the Pico2-RP2350
+-   Updated to the Pico SDK 2.1.0
+-   FatFS no-OS-FatFS-SD-SDIO-SPI-RPi-Pico Version 3.7.0
+-   USBD_PID Manufacturere and Product ID updated for TULIP4041
+-   Development tree with versions for DevBoard and Module, two binaries!
+-   uSD card will automatically mount and connect to host computer
+-   Many changes under the hood to prepare for the Module version, MOD files and Bank Switching
+
+Functional changes:
+-   SDCard FAT and exFAT supported, subdirectories and dir command
+-   FLASH File system with NUKEALL, INIT, delete, dump, list and import functions
+-   FRAM management functions, initialization and dump
+-   plug and unplug functions, ROM mapping stored in FRAM
+-   cat function
+-   emulate function
+-   HP-IL, IL Printer and 82143A Printer still embedded and easy to plug without import in FLASH
+-   tracer now registers active bank
+-   RTC support in the firmware for the Module using I2C
+
+Limitations:
+-   uSD card must be >2 GByte
+-   No Bank Switching
+-   Only ROM files supported for plugging
+-   NO power management!
+-   exFAT file system on the uSD card is recommended, FAT seems to be slow when registering with the host PC
+
+READ THE DOCUMENTATION BEFORE USE!
+
+USB virtual serial port assignment
+-   ITF 0		main console, user interface
+-   ITF 1		trace output HP41 bus tracer 
+-   IFT 2		HP-IL frames (connect with ILPer or pyILPer  )
+-   ITF 3		HP-IL frame tracing
+-   ITF 4		Printer output for HP82143A
+
+The UART on GPIO 0 and 1 is used by the 'old' user interface and can be 
+used for simple monitoring. DO NOT USE THE FLASH FUNCTIONS!
+
+USE AT YOUR OWN RISK
+This is a preliminary public BETA release. 
+The sources contain may functions that are still in development and very subject to changes
+Please report any issues on the github issue tracker.
+
+The .uf2 file is ready to be loaded in the Pico.
