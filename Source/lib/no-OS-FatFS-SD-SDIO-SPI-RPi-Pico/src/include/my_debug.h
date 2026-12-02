@@ -32,8 +32,16 @@ If this is not defined or is zero
 DBG_PRINTF statements will be effectively stripped from the code.
 */
 
+// Use #ifndef guards (rather than unconditional #define) so that a build
+// system can turn these on via a compiler command-line definition (e.g.
+// -DUSE_DBG_PRINTF=1) without this header silently stomping that value back
+// to 0, as the comments above describe.
+#ifndef USE_PRINTF
 #define USE_PRINTF 0
+#endif
+#ifndef USE_DBG_PRINTF
 #define USE_DBG_PRINTF 0
+#endif
 
 /* Single string output callbacks: send message output somewhere.
 To use these, do not define the USE_PRINTF compile definition,

@@ -688,6 +688,28 @@ static block_dev_err_t sd_cmd8(sd_card_t *sd_card_p) {
 static block_dev_err_t read_bytes(sd_card_t *sd_card_p, uint8_t *buffer, uint32_t length);
 
 /**
+ * @brief Convert a logical block number to the address argument expected by
+ *        the card for block read/write commands (CMD17/18/24/25).
+ *
+ * @param sd_card_p A pointer to the sd_card_t structure for the card.
+ * @param block_number The logical block number (LBA) to access.
+ *
+ * @return The address to send as the command argument.
+ *
+ * @details SDHC/SDXC cards (CCS=1, card_type == SDCARD_V2HC) use block unit
+ * addressing, so the block number is used as-is. SDSC cards (card_type ==
+ * SDCARD_V1 or SDCARD_V2) use byte unit addressing, so the block number must
+ * be multiplied by the fixed 512-byte block size (set via CMD16) to get the
+ * byte address.
+ */
+static inline uint32_t sd_block_addr(sd_card_t *sd_card_p, uint32_t block_number) {
+    if (SDCARD_V2HC == sd_card_p->state.card_type) {
+        return block_number;
+    }
+    return block_number * sd_block_size;
+}
+
+/**
  * @brief Get the number of sectors on an SD card.
  *
  * @param sd_card_p A pointer to the sd_card_t structure for the card.
@@ -832,10 +854,11 @@ static block_dev_err_t in_sd_read_blocks(sd_card_t *sd_card_p, uint8_t *buffer,
     }
 
     // Send command to receive data
+    uint32_t cmd_addr = sd_block_addr(sd_card_p, data_address);
     if (num_rd_blks == 1)
-        status = sd_cmd(sd_card_p, CMD17_READ_SINGLE_BLOCK, data_address, false, 0);
+        status = sd_cmd(sd_card_p, CMD17_READ_SINGLE_BLOCK, cmd_addr, false, 0);
     else
-        status = sd_cmd(sd_card_p, CMD18_READ_MULTIPLE_BLOCK, data_address, false, 0);
+        status = sd_cmd(sd_card_p, CMD18_READ_MULTIPLE_BLOCK, cmd_addr, false, 0);
     if (SD_BLOCK_DEVICE_ERROR_NONE != status) return status;
 
     /* Optimization:
@@ -1126,7 +1149,8 @@ static block_dev_err_t in_sd_write_blocks(sd_card_t *sd_card_p,
     }
 
     // Send command to perform write operation
-    status = sd_cmd(sd_card_p, CMD25_WRITE_MULTIPLE_BLOCK, *data_address_p, false, 0);
+    status = sd_cmd(sd_card_p, CMD25_WRITE_MULTIPLE_BLOCK, sd_block_addr(sd_card_p, *data_address_p),
+                     false, 0);
     if (SD_BLOCK_DEVICE_ERROR_NONE != status) return status;
 
     // Update the number of blocks requested for write
@@ -1192,7 +1216,7 @@ static block_dev_err_t write_block(sd_card_t *sd_card_p, const uint8_t *buffer,
     }
 
     // Send command to perform the write operation
-    status = sd_cmd(sd_card_p, CMD24_WRITE_BLOCK, address, false, 0);
+    status = sd_cmd(sd_card_p, CMD24_WRITE_BLOCK, sd_block_addr(sd_card_p, address), false, 0);
     if (SD_BLOCK_DEVICE_ERROR_NONE != status) return status;
 
     // Write data
@@ -1627,9 +1651,12 @@ DSTATUS sd_card_spi_init(sd_card_t *sd_card_p) {
         sd_release(sd_card_p);
         return sd_card_p->state.m_Status;
     }
-    // No support for SDSC Card (CCS=0) with byte unit address
-    if (SDCARD_V2HC != sd_card_p->state.card_type) {
-        EMSG_PRINTF("SD Standard Capacity Memory Card unsupported\n");
+    // Both SDSC (CCS=0, byte unit address) and SDHC/SDXC (CCS=1, block unit
+    // address) cards are supported; sd_block_addr() converts the logical
+    // block number to the correct addressing scheme for each.
+    if (SDCARD_V1 != sd_card_p->state.card_type && SDCARD_V2 != sd_card_p->state.card_type &&
+        SDCARD_V2HC != sd_card_p->state.card_type) {
+        EMSG_PRINTF("Unrecognized or unsupported SD card\n");
         sd_release(sd_card_p);
         return sd_card_p->state.m_Status;
     }

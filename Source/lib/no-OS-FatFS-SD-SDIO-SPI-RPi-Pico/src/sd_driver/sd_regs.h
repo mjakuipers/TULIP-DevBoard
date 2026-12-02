@@ -132,10 +132,17 @@ static inline uint32_t CSD_sectors(CSD_t csd) /*  const  */ {
         c_size = ext_bits16(csd, 73, 62);
         // | device size multiplier                           | C_SIZE_MULT        | 3     | xxxb          | R         | [49:47]   |
         uint8_t c_size_mult = ext_bits16(csd, 49, 47);
+        // | max. read data block length                     | READ_BL_LEN        | 4     | xh            | R         | [83:80]   |
+        uint8_t read_bl_len = ext_bits16(csd, 83, 80);
         //  MULT = 2^(C_SIZE_MULT+2)
-        uint32_t mult = 1UL << (c_size_mult + 2);
         //  BLOCKNR = (C_SIZE+1) * MULT
-        return (c_size + 1) * mult;
+        //  BLOCK_LEN = 2^READ_BL_LEN (the card's native block size, not necessarily 512 bytes!)
+        //  memory capacity = BLOCKNR * BLOCK_LEN; converting to 512-byte sectors requires
+        //  scaling by BLOCK_LEN/512 = 2^(READ_BL_LEN-9). Without this, cards whose
+        //  READ_BL_LEN != 9 (e.g. 1024 or 2048 byte native blocks) report half or a
+        //  quarter of their actual capacity.
+        uint64_t blocknr = (uint64_t)(c_size + 1) << (c_size_mult + 2);
+        return (uint32_t)((blocknr << read_bl_len) >> 9);
     } else if (ver == 1) {
         // | device size                                    | C_SIZE               | 22    | xxxxxxh              | R         | [69:48]   |
         c_size = ext_bits16(csd, 69, 48);
